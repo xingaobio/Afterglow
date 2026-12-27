@@ -221,6 +221,7 @@ def _run(
             stage = cls()
             rep = report.stages[name] = StageReport(name)
             log.info("开始阶段: %s", name)
+            ctx.state.set_run_progress(run_id, name)
             guard = GpuLock(ctx) if cls.uses_gpu else contextlib.nullcontext()
             try:
                 with guard:
@@ -241,12 +242,16 @@ def _run(
             log.error("--only 没有匹配到任何照片: %s", ", ".join(only_paths or []))
             report.note = "no files matched --only"
     except BaseException:
-        report.note = "interrupted"
+        report.note = (report.note + " interrupted").strip()
         raise
     finally:
         aborted = [n for n, r in report.stages.items() if r.aborted]
         if aborted:
             report.note = (report.note + " aborted: " + ",".join(aborted)).strip()
         ctx.state.set_scope_paths(None)
+        # A global stage that raises leaves no failed step behind, so this note is its only record.
+        for r in report.stages.values():
+            if r.error and not r.aborted:
+                report.note = f"{report.note} {r.name}: {r.error[:200]}".strip()
         ctx.state.finish_run(run_id, report.ok, report.failed, report.skipped, report.note)
     return report

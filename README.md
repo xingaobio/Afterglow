@@ -204,6 +204,16 @@ afterglow dedup ~/raw-test --output ~/raw-test-report
 - 和 RAW 同名的文件，不论什么扩展名，都算关联文件（RAW 所在目录及其子目录）。内容在别处没有的，那份 RAW 就会保留；不认识的类型会在报告里标出。
 - 放在 RAW 目录之外的导出图不会被识别为关联文件；连拍和相似照片不算重复。
 - 还没有用真实的 RAW 和 darktable 附属文件测试过，目前只用模拟文件验证。
+## 监控页
+
+```bash
+afterglow dashboard            # 生成 reports/dashboard.html
+afterglow dashboard --serve    # 打开 http://127.0.0.1:8321/，每 10 秒自动刷新
+```
+
+一页看三件事：**流程状态**（正在跑哪个阶段、各阶段进度、最近的运行、失败原因和重试命令）、**分析记录**（精选与淘汰、RAW 查重报告、磁盘占用）、**项目计划**（来自仓库根目录的 `plan.toml`，直接编辑即可）。
+
+页面只显示、不操作，也只在本机可见。静态文件在每次运行结束后自动更新。想让查重报告出现在页面上，把它写到报告目录：`afterglow dedup 目录 --output /data/afterglow/reports/dedup`（`paths.work` 改过的话相应调整）。
 
 ## 尚未在真机验证的内容（首次部署请留意）
 
