@@ -10,7 +10,7 @@
 
 1. **原图只读。** 任何阶段都不会写入、改名、删除 `paths.source` 下的文件；所有输出写到 `paths.output` / `paths.organized`。
 2. **一切可撤销。** 每个改变磁盘或 Immich 状态的动作先写入 `undo_log` 再执行，`afterglow undo` 按日志逆序还原。
-3. **断点续跑。** 每个文件、每个阶段的状态记在 SQLite 的 `steps` 表；重跑只处理 `pending` / `failed`，崩溃不会影响已完成的记录。
+3. **断点续跑。** 每个文件、每个阶段的状态记在 SQLite 的 `steps` 表；重跑只处理 `pending` / `failed`（上次失败的会自动再试），崩溃不会影响已完成的记录。
 
 ## 架构
 
@@ -105,12 +105,14 @@ deploy/install.sh --skip-immich   # 不装 Docker / NVIDIA Container Toolkit / I
 ```bash
 afterglow doctor            # 依赖、GPU、模型、服务健康检查
 afterglow setup             # 建目录、建库、检查连通性、创建 Immich 外部图库
-afterglow run --dry-run     # 只模拟：打印将要做的事，不写任何文件
+afterglow run --dry-run     # 只模拟：扫描源目录，列出每个阶段最多要处理多少文件；不写文件，也不改数据库
 afterglow run               # 正式运行（可加 --stages index,cull  --batch N  --only PATH...）
 afterglow watch             # 挂载出现 / 定时 → 增量运行
 afterglow status            # 各阶段 pending / done / failed 计数、最近 runs、磁盘占用
 afterglow undo --last       # 撤销最近一次（也可 --run ID / --all；先加 --dry-run 看清单）
 afterglow retry --stage understand   # 把该阶段 failed 的文件重置后重跑
+afterglow redo --stage process --only PATH...   # 换了调色设置后重新导出，并更新整理库里的成片
+afterglow redo --stage publish       # 把撤销过的照片重新整理进来（可加 --only PATH...）
 afterglow bench --sample 200 ...     # 模型基准，参数透传 scripts/bench_models.py
 ```
 
@@ -173,7 +175,11 @@ paths.organized/         year/year-MM 事件名/…   精选（symlink / hardlin
 
 XMP 附属文件写在 `output/xmp/` 下，**不会**写到原图旁边。`organize.mode = "move"` 只会在备份校验通过（`kv.last_backup_ok` 在本次运行前 24 小时内）后执行，否则降级为 `symlink` 并告警。
 
-撤销：`afterglow undo --last --dry-run` 先看清单，再去掉 `--dry-run`。按 `undo_log` 倒序：`move` 移回；`symlink` / `hardlink` / `copy` / `write_file` 删除目标；`mkdir` 仅在目录为空时删除；`immich_*` 调用对应的删除 / 还原。每条成功后标记 `undone`。原图不会被改动，所以最坏情况下也只需删掉输出目录重来。
+撤销：`afterglow undo --last --dry-run` 先看清单，再去掉 `--dry-run`。按 `undo_log` 倒序：`move` 移回；`symlink` / `hardlink` / `copy` / `write_file` 删除目标；`mkdir` 仅在目录为空时删除；`immich_*` 调用对应的删除 / 还原。每条成功后标记 `undone`。被覆盖过的文件（XMP、重新导出的成片）会恢复成覆盖前的版本，旧版本存放在 `work/undo/`。原图不会被改动，所以最坏情况下也只需删掉输出目录重来。
+
+撤销过的照片会一直保持撤销状态，之后的 `afterglow run` 和夜间任务都不会再动它们，直到你运行 `afterglow redo --stage publish`。整理库里的 `_edit` 成片如果被你手动改过，重新导出时不会被覆盖，该照片会标为 failed。
+
+同一个 `work` 目录同一时间只允许一个 `run` / `redo` / `undo`，后来的会直接退出并提示。
 
 ## v0.2 新增
 

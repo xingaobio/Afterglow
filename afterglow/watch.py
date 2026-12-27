@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from afterglow import pipeline
 from afterglow import report as report_mod
+from afterglow.run_lock import RunLockedError
 
 if TYPE_CHECKING:
     from afterglow.context import Context
@@ -68,6 +69,10 @@ def watch(ctx: Context, interval: float = 60, stop: threading.Event | None = Non
                         path = report_mod.finish_run(ctx, report.run_id)
                         if path is not None:
                             log.info("报告: %s", path)
+                    except RunLockedError as exc:
+                        log.info("%s", exc)
+                        stop.wait(interval)
+                        continue
                     except Exception:
                         log.exception("pipeline run failed")
                     last_run = time.monotonic()

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from afterglow.gpu_lock import GpuLock
+from afterglow.run_lock import run_lock
 from afterglow.stages.base import STAGE_ORDER, FileRecord, Stage, StepOutcome, order_stages
 
 if TYPE_CHECKING:
@@ -46,6 +47,8 @@ class RunReport:
     run_id: int
     stages: dict[str, StageReport] = field(default_factory=dict)
     note: str = ""
+    planned: dict[str, int] = field(default_factory=dict)  # dry run: files each stage would look at
+    unmatched: bool = False  # --only selected no file at all
 
     @property
     def aborted(self) -> list[str]:
@@ -91,15 +94,8 @@ def load_stages() -> dict[str, type[Stage]]:
     return REGISTRY
 
 
-def _scope_ids(ctx: Context, only_paths: list[str] | None) -> list[int] | None:
-    if only_paths is None:
-        return None
-    roots = [str(Path(p).expanduser().absolute()) for p in only_paths]
-    ids: list[int] = []
-    for rec in ctx.state.files_where():
-        if any(rec.path == r or rec.path.startswith(r.rstrip("/") + "/") for r in roots):
-            ids.append(rec.id)
-    return ids
+def _scope_roots(only_paths: list[str] | None) -> list[str] | None:
+    return None if only_paths is None else [str(Path(p).expanduser().absolute()) for p in only_paths]
 
 
 def _normalise(batch: list[FileRecord], outcomes: list[StepOutcome]) -> list[StepOutcome]:
@@ -130,9 +126,6 @@ def _run_per_file(ctx: Context, stage: Stage, batch_size: int, rep: StageReport)
                 rep.error = f"连续 {MAX_CONSECUTIVE_ERRORS} 次异常，阶段中止"
         outcomes = _normalise(batch, outcomes)
         rep.count(outcomes)
-        if ctx.dry_run:
-            log.info("[dry-run] 阶段 %s 首批 %d 个文件已模拟，不写入状态", stage.name, len(batch))
-            return
         ctx.state.set_steps(outcomes, stage.name)
         if rep.aborted:
             log.error("阶段 %s: %s", stage.name, rep.error)
@@ -148,7 +141,7 @@ def _run_global(ctx: Context, stage: Stage, rep: StageReport) -> None:
         rep.error = f"{type(exc).__name__}: {exc}"
         return
     rep.count(outcomes)
-    if outcomes and not ctx.dry_run:
+    if outcomes:
         ctx.state.set_steps(outcomes, stage.name)
 
 
@@ -157,8 +150,58 @@ def run(
     stages: list[str] | None = None,
     batch_size: int | None = None,
     only_paths: list[str] | None = None,
+    redo: str | None = None,
 ) -> RunReport:
-    """Run the requested stages (canonical order) and record everything in the `runs` table."""
+    """Run the requested stages (canonical order) and record everything in the `runs` table.
+
+    Steps that failed earlier are tried again.  `redo` first resets that stage for the files in scope, finished
+    or undone ones included.  Raises RunLockedError while another process runs.  A dry run only plans.
+    """
+    if ctx.dry_run:
+        return _plan(ctx, stages, only_paths, redo)
+    with run_lock(ctx.config):
+        return _run(ctx, stages, batch_size, only_paths, redo)
+
+
+def _reset_steps(ctx: Context, names: list[str], redo: str | None) -> None:
+    if redo is not None:
+        ctx.state.reset_stage(redo, only_failed=False)
+        ctx.state.release_held()
+    for name in names:
+        ctx.state.reset_stage(name, only_failed=True)
+
+
+def _plan(ctx: Context, stages: list[str] | None, only_paths: list[str] | None, redo: str | None) -> RunReport:
+    """Dry run: discover files and count the work on an in-memory copy of the catalog; no stage is executed."""
+    names = [n for n in order_stages(stages) if n in load_stages()]
+    report = RunReport(run_id=0, note="dry-run")
+    real = ctx.state
+    ctx.state = real.snapshot()
+    try:
+        ctx.state.set_scope_paths(_scope_roots(only_paths))
+        _reset_steps(ctx, names, redo)
+        for name in names:
+            rep = report.stages[name] = StageReport(name)
+            discover = getattr(REGISTRY[name](), "discover", None)
+            if callable(discover):
+                try:
+                    discover(ctx)
+                except Exception as exc:
+                    log.error("[dry-run] 阶段 %s: %s", name, exc)
+                    rep.aborted, rep.error = True, str(exc)
+                    break
+            per_file = REGISTRY[name].per_file
+            report.planned[name] = ctx.state.count_pending(name) if per_file else ctx.state.count_in_scope()
+        report.unmatched = only_paths is not None and ctx.state.count_in_scope() == 0
+    finally:
+        ctx.state.close()
+        ctx.state = real
+    return report
+
+
+def _run(
+    ctx: Context, stages: list[str] | None, batch_size: int | None, only_paths: list[str] | None, redo: str | None
+) -> RunReport:
     names = order_stages(stages)
     load_stages()
     available = [n for n in names if n in REGISTRY]
@@ -170,7 +213,8 @@ def run(
     ctx.run_id = run_id
     report = RunReport(run_id=run_id)
     ctx.state.set_requires_map({n: tuple(REGISTRY[n].requires) for n in REGISTRY})
-    ctx.state.set_scope(_scope_ids(ctx, only_paths))
+    ctx.state.set_scope_paths(_scope_roots(only_paths))
+    _reset_steps(ctx, available, redo)
     try:
         for name in available:
             cls = REGISTRY[name]
@@ -189,6 +233,13 @@ def run(
                 rep.aborted = True
                 rep.error = f"{type(exc).__name__}: {exc}"
             log.info("阶段 %s 完成: 成功 %d，失败 %d，跳过 %d", name, rep.ok, rep.failed, rep.skipped)
+            if name == "index" and rep.aborted:
+                log.error("无法读取源目录，后面的阶段不再运行")
+                break
+        report.unmatched = only_paths is not None and ctx.state.count_in_scope() == 0
+        if report.unmatched:
+            log.error("--only 没有匹配到任何照片: %s", ", ".join(only_paths or []))
+            report.note = "no files matched --only"
     except BaseException:
         report.note = "interrupted"
         raise
@@ -196,6 +247,6 @@ def run(
         aborted = [n for n, r in report.stages.items() if r.aborted]
         if aborted:
             report.note = (report.note + " aborted: " + ",".join(aborted)).strip()
-        ctx.state.set_scope(None)
+        ctx.state.set_scope_paths(None)
         ctx.state.finish_run(run_id, report.ok, report.failed, report.skipped, report.note)
     return report

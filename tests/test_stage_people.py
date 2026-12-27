@@ -135,7 +135,10 @@ def test_idempotent_and_incremental(tmp_path):
     adds = [c for c in fake.calls if c[0] == "add_to_album"]
     assert adds == [("add_to_album", "ALB-人物 · Ann", ["A9"])]
     assert events == ["undo:immich_add_assets", "add"]  # undo recorded before the mutation
-    assert ctx.undo.records[-1][1] == {"album_id": "ALB-人物 · Ann", "asset_ids": ["A9"]}
+    assert ctx.undo.records[-1][1] == {
+        "album_id": "ALB-人物 · Ann", "asset_ids": ["A9"], "person": "p1",
+        "keys": ["immich_person_sig:p1", "immich_person_members:p1"],
+    }
     assert new.id in ctx.state.groups("person")[0]["members"]
     assert len(ctx.state.groups("person")) == 1
 

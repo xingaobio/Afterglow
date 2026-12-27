@@ -40,6 +40,16 @@ def _walk_files(root: Path) -> dict[str, int]:
     return found
 
 
+def _has_photos(root: Path, include_ext: tuple[str, ...]) -> bool:
+    allowed = {e.lower().lstrip(".") for e in include_ext}
+    return any(
+        Path(name).suffix.lower().lstrip(".") in allowed and not name.startswith(".")
+        for dirpath, dirnames, filenames in os.walk(root)
+        if not EXCLUDED_DIRS & set(Path(dirpath).relative_to(root).parts)
+        for name in filenames
+    )
+
+
 class Backup(Stage):
     name = "backup"
     requires = ()
@@ -58,6 +68,9 @@ class Backup(Stage):
         if ctx.dry_run:
             log.info("[dry-run] rsync %s/ -> %s/", source, dest)
             return []
+        if not _has_photos(source, cfg.paths.include_ext):
+            # An unplugged drive often leaves an empty mount directory behind: that is not a backup.
+            raise RuntimeError(f"源目录里没有任何照片，疑似移动硬盘未挂载: {source}（未备份）")
         dest.mkdir(parents=True, exist_ok=True)
         cmd = [
             cfg.backup.tool, "-a", "--info=progress2", "--exclude", "lost+found", f"{source}/", f"{dest}/",

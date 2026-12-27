@@ -102,10 +102,10 @@ def test_full_run(tmp_path: Path) -> None:
     assert (runs[0]["ok"], runs[0]["failed"], runs[0]["skipped"]) == (report.ok, report.failed, report.skipped)
     assert report.failed == 2 + 3 and report.ok == 2 + 5 and report.skipped == 1
 
-    # re-running processes nothing new for index (done/failed/skipped are not pending)
+    # re-running tries the two failed files again and leaves done/skipped ones alone
     FakeIndex.seen = []
     pipeline.run(ctx, stages=["index"])
-    assert FakeIndex.seen == []
+    assert FakeIndex.seen == [2]
 
 
 def test_stage_subset_and_only_paths(tmp_path: Path) -> None:

@@ -13,7 +13,7 @@ Afterglow 是一条**无人值守、本地运行、可撤销**的照片整理与
 
 1. **原图只读。** 任何阶段都不得写入、改名、删除 `paths.source` 下的任何文件。所有输出写到 `paths.output` / `paths.organized`。
 2. **一切可撤销。** 每个改变磁盘或 Immich 状态的动作先写 `undo_log`，再执行。`afterglow undo` 能按日志逆序还原。
-3. **断点续跑。** 每个文件每个阶段的状态记在 `steps` 表；重跑只处理 `pending`/`failed`，`done` 的不重复做。任何阶段崩溃不得影响已完成的记录。
+3. **断点续跑。** 每个文件每个阶段的状态记在 `steps` 表；重跑只处理 `pending`/`failed`（`pipeline.run` 开始时把范围内的 `failed` 重置为 `pending`），`done` 的不重复做。任何阶段崩溃不得影响已完成的记录。
 
 目标平台：**Ubuntu 24.04 LTS，Python 3.12**，NVIDIA RTX 2000（8 GB VRAM），32 GB RAM，1 TB SSD 工作盘。
 Windows/macOS 不是目标，但代码不应有意排斥。
@@ -365,6 +365,7 @@ afterglow watch                   # 挂载出现/定时 → 增量 run
 afterglow status                  # 各阶段 pending/done/failed 计数、最近 runs、磁盘占用
 afterglow undo    [--run ID | --last | --all] [--dry-run]
 afterglow retry   --stage NAME    # reset_stage(failed) 后 run 该阶段
+afterglow redo    --stage process|publish [--only PATH...]   # 重置该阶段（含 done 和已撤销的）后，从该阶段运行到最后
 afterglow bench   --sample N      # 调 scripts/bench_models.py
 afterglow doctor                  # 依赖、GPU、模型、服务健康检查，输出表格
 ```
@@ -510,9 +511,15 @@ class ImmichClient:                       # httpx，header x-api-key；所有方
 
 ## 7. 撤销（`undo.py`、`util/fs.py`）
 
-`SafeFS`（`ctx.fs`）封装 `mkdir / symlink / hardlink / copy / move / write_text`：先 `state.log_undo(run_id, action, src, dst, meta)`，再执行；`dry_run` 只记日志打印不执行。
+`SafeFS`（`ctx.fs`）封装 `mkdir / symlink / hardlink / copy / move / write_text`：先 `state.log_undo(run_id, action, src, dst, meta)`，再执行；`dry_run` 只记日志打印不执行。覆盖已有文件前（`write_*`、`replace`）先把旧内容存到 `work/undo/<run_id>/`，路径写进 `meta.backup`。
+
+`pipeline.run` 的 dry-run 不执行任何阶段：在内存中的数据库副本上扫描源目录并统计待处理数，不建 run 记录。
+
+`run_lock.py`：`<work>/run.lock` 保证同一时间只有一个 run / redo / undo；拿不到锁立即抛 `RunLockedError`。`index` 中止（源目录不可用）时，后面的阶段不再运行。
 `move` 前断言 `src` 不在 `paths.source` 下**除非** `organize.mode == 'move'` 且备份校验有效。
-`UndoLog.undo(run_id | None, dry_run)`：按 id 倒序：`move` → 移回；`symlink/hardlink/copy/write_file` → 删除 dst；`mkdir` → 目录为空才删；`immich_*` → 调对应删除/恢复。每条成功后 `mark_undone`。
+`UndoLog.undo(run_id | None, dry_run)`：按 id 倒序：`move` → 移回；`symlink/hardlink/copy/write_file` → 删除 dst；`mkdir` → 目录为空才删；`immich_*` → 调对应删除/恢复。每条成功后 `mark_undone`。`meta.backup` 存在时恢复旧内容，而不是删除。
+
+撤销要能经受下一次运行：每条撤销后删除 `meta.keys` 里的 kv（Immich 相册 id、签名），并把相关文件记为 `undone_file:<id>`、相关人物记为 `undone_person:<id>`。`publish` / `people` 跳过它们，直到 `afterglow redo` 解除。`move` 撤销时同时把 `files.path` 改回源目录。
 
 ## 8. 部署（`deploy/`）
 

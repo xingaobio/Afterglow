@@ -6,6 +6,7 @@ import argparse
 import shutil
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -16,11 +17,14 @@ from afterglow import __version__
 from afterglow import config as config_mod
 from afterglow.config import Config, ConfigError
 from afterglow.context import Context
+from afterglow.run_lock import RunLockedError, run_lock
 from afterglow.stages.base import STAGE_ORDER
 from afterglow.state import State
 from afterglow.util import log as log_util
 
 EXIT_OK, EXIT_CONFIG, EXIT_FAILED, EXIT_DEPS = 0, 1, 2, 3
+
+REDO_STAGES = ("process", "publish")
 
 # (label, argv probe, required)
 _TOOLS: tuple[tuple[str, list[str], bool], ...] = (
@@ -68,6 +72,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("retry", parents=[common], help="重试失败的步骤")
     p.add_argument("--stage", required=True, choices=STAGE_ORDER, help="阶段名")
 
+    p = sub.add_parser("redo", parents=[common], help="重做已完成或已撤销的步骤，然后运行后面的阶段")
+    p.add_argument("--stage", required=True, choices=REDO_STAGES, help="process = 重新导出；publish = 重新整理")
+    p.add_argument("--only", nargs="+", metavar="PATH", help="只重做这些路径（文件或目录）")
+
     p = sub.add_parser("report", parents=[common], help="重新生成运行报告（默认最近一次运行）")
     p.add_argument("--run", type=int, dest="run_id", help="run ID")
     p.add_argument("--notify", action="store_true", help="同时发送通知")
@@ -86,8 +94,10 @@ def _load_config(args: argparse.Namespace, require_source: bool) -> Config:
 
 
 def _make_context(cfg: Config, args: argparse.Namespace, dry_run: bool = False) -> Context:
-    logger = log_util.setup(cfg, verbose=getattr(args, "verbose", False))
-    return Context(config=cfg, state=State(cfg.paths.db), log=logger, dry_run=dry_run)
+    logger = log_util.setup(cfg, verbose=getattr(args, "verbose", False), to_file=not dry_run)
+    # A dry run leaves no trace: without a database yet, plan against an empty one in memory.
+    db = Path(":memory:") if dry_run and not cfg.paths.db.exists() else cfg.paths.db
+    return Context(config=cfg, state=State(db), log=logger, dry_run=dry_run)
 
 
 # --------------------------------------------------------------------------- doctor
@@ -207,6 +217,25 @@ def cmd_run(cfg: Config, args: argparse.Namespace) -> int:
         _finish_report(ctx, report.run_id, args.dry_run)
     finally:
         ctx.close()
+    if args.dry_run:
+        for name, count in report.planned.items():
+            _console().print(f"{name}: 最多处理 {count} 个文件")
+        _console().print("以上是模拟结果，没有写入任何文件")
+    else:
+        _console().print(f"运行 #{report.run_id} 完成: 成功 {report.ok}，失败 {report.failed}，跳过 {report.skipped}")
+    return _run_exit(report)
+
+
+def cmd_redo(cfg: Config, args: argparse.Namespace) -> int:
+    from afterglow import pipeline
+
+    ctx = _make_context(cfg, args)
+    try:
+        later = list(STAGE_ORDER[STAGE_ORDER.index(args.stage):])
+        report = pipeline.run(ctx, stages=later, only_paths=args.only, redo=args.stage)
+        _finish_report(ctx, report.run_id)
+    finally:
+        ctx.close()
     _console().print(f"运行 #{report.run_id} 完成: 成功 {report.ok}，失败 {report.failed}，跳过 {report.skipped}")
     return _run_exit(report)
 
@@ -296,13 +325,11 @@ def cmd_status(cfg: Config, args: argparse.Namespace) -> int:
 def cmd_undo(cfg: Config, args: argparse.Namespace) -> int:
     ctx = _make_context(cfg, args, dry_run=args.dry_run)
     console = _console()
+    run_id = None if args.all else args.run_id
+    last = not args.all and args.run_id is None
     try:
-        if args.all:
-            report = ctx.undo.undo(run_id=None, dry_run=args.dry_run)
-        elif args.run_id is not None:
-            report = ctx.undo.undo(run_id=args.run_id, dry_run=args.dry_run)
-        else:
-            report = ctx.undo.undo(last=True, dry_run=args.dry_run)
+        with nullcontext() if args.dry_run else run_lock(cfg):
+            report = ctx.undo.undo(run_id=run_id, last=last, dry_run=args.dry_run)
     finally:
         ctx.close()
     if args.dry_run:
@@ -311,6 +338,8 @@ def cmd_undo(cfg: Config, args: argparse.Namespace) -> int:
         console.print(f"共 {len(report.planned)} 项（dry-run，未做任何改动）")
     else:
         console.print(f"已撤销 {report.undone} 项，无需处理 {report.skipped} 项，出错 {len(report.errors)} 项")
+        if report.held:
+            console.print(f"{len(report.held)} 个文件会保持撤销状态；要重新整理请运行 afterglow redo --stage publish")
     for err in report.errors:
         console.print(f"[red]{err}[/red]", markup=True)
     return EXIT_FAILED if report.errors else EXIT_OK
@@ -342,7 +371,7 @@ def cmd_bench(rest: list[str]) -> int:
 
 _HANDLERS = {
     "setup": cmd_setup, "run": cmd_run, "watch": cmd_watch, "status": cmd_status,
-    "undo": cmd_undo, "retry": cmd_retry, "doctor": cmd_doctor, "report": cmd_report,
+    "undo": cmd_undo, "retry": cmd_retry, "redo": cmd_redo, "doctor": cmd_doctor, "report": cmd_report,
 }
 # commands that work without the source directory being present
 _NO_SOURCE = {"setup", "status", "undo", "doctor", "retry", "report"}
@@ -352,7 +381,10 @@ def _run_exit(report: Any) -> int:
     aborted = getattr(report, "aborted", [])
     if aborted:
         _console().print(f"[red]阶段中止: {', '.join(aborted)}（详见日志）[/red]")
-    return EXIT_FAILED if report.failed or aborted else EXIT_OK
+    unmatched = getattr(report, "unmatched", False)
+    if unmatched:
+        _console().print("[red]--only 没有匹配到任何照片，请检查路径是否在 paths.source 里面[/red]")
+    return EXIT_FAILED if report.failed or aborted or unmatched else EXIT_OK
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -370,6 +402,9 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_bench(rest)
         cfg = _load_config(args, require_source=args.command not in _NO_SOURCE)
         return _HANDLERS[args.command](cfg, args)
+    except RunLockedError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_FAILED
     except ConfigError as exc:
         print(f"配置错误: {exc}", file=sys.stderr)
         return EXIT_CONFIG

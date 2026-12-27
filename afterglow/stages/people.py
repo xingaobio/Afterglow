@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from afterglow.stages.base import FileRecord, Stage, StepOutcome
 from afterglow.stages.publish import ORGANIZED_KEY
+from afterglow.state import HELD_PERSON_KEY
 
 if TYPE_CHECKING:
     from afterglow.context import Context
@@ -47,7 +48,7 @@ class People(Stage):
         for person in persons:
             name = str(person.get("name") or "").strip()
             pid = str(person.get("id") or "")
-            if not pid:
+            if not pid or ctx.state.get(HELD_PERSON_KEY + pid):  # held: this album was undone
                 continue
             if not name:
                 if not cfg.include_unnamed:
@@ -112,6 +113,7 @@ class People(Stage):
         sig = hashlib.sha1("\n".join(sorted(asset_ids)).encode()).hexdigest()
         album_key, sig_key, members_key = (f"immich_person_{k}:{pid}" for k in ("album", "sig", "members"))
         album_name = cfg.album_prefix + name
+        undo_meta = {"person": pid, "keys": [album_key, sig_key, members_key]}
 
         if state.get(sig_key) != sig:
             album_id = state.get(album_key)
@@ -122,11 +124,13 @@ class People(Stage):
                     known = set()
                 new = [a for a in asset_ids if a not in known]
                 if new:
-                    ctx.undo.record("immich_add_assets", meta={"album_id": album_id, "asset_ids": new})
+                    ctx.undo.record("immich_add_assets", meta={
+                        "album_id": album_id, "asset_ids": new, "person": pid, "keys": [sig_key, members_key],
+                    })
                     immich.add_to_album(album_id, new)
             else:
                 album_id = immich.create_album(album_name, asset_ids)  # the id exists only after creation
-                ctx.undo.record("immich_album", meta={"album_id": album_id, "name": album_name})
+                ctx.undo.record("immich_album", meta={"album_id": album_id, "name": album_name, **undo_meta})
                 state.set(album_key, album_id)
             state.set(members_key, json.dumps(sorted(asset_ids)))
             state.set(sig_key, sig)

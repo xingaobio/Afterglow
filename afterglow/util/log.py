@@ -13,7 +13,7 @@ from afterglow.config import Config
 _FMT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 
 
-def setup(config: Config, verbose: bool = False) -> logging.Logger:
+def setup(config: Config, verbose: bool = False, to_file: bool = True) -> logging.Logger:
     """Configure the `afterglow` logger (idempotent) and return it."""
     logger = logging.getLogger("afterglow")
     for handler in list(logger.handlers):
@@ -26,6 +26,8 @@ def setup(config: Config, verbose: bool = False) -> logging.Logger:
     console.setLevel(logging.DEBUG if verbose else logging.INFO)
     logger.addHandler(console)
 
+    if not to_file:
+        return logger
     try:
         config.paths.logs.mkdir(parents=True, exist_ok=True)
         path = config.paths.logs / f"afterglow-{datetime.now():%Y%m%d}.log"

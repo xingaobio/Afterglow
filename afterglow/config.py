@@ -265,6 +265,14 @@ class Config:
         for ratio in self.process.crops:
             if ":" not in ratio or not all(p.strip().isdigit() for p in ratio.split(":", 1)):
                 problems.append(f"process.crops 比例格式应为 W:H，得到 {ratio!r}")
+        source = self.paths.source.resolve()
+        for name in ("work", "output", "organized", "backup"):
+            folder = getattr(self.paths, name)
+            if folder is None:
+                continue
+            real = folder.resolve()
+            if real == source or real.is_relative_to(source) or source.is_relative_to(real):
+                problems.append(f"paths.{name} 和 paths.source 不能相同或互相包含: {folder}")
         if require_source and not self.paths.source.is_dir():
             problems.append(f"paths.source 不存在或不是目录: {self.paths.source}")
         return problems
