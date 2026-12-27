@@ -37,6 +37,7 @@ Afterglow/
 │   ├── undo.py                  # UndoLog：记录与回放
 │   ├── gpu_lock.py              # 进程间 GPU 互斥锁 + 暂停/恢复 Immich ML 任务
 │   ├── pipeline.py              # 阶段注册表、依赖解析、按批调度、runs 记录
+│   ├── dedup.py                 # RAW 查重报告（见 §12），独立于流水线
 │   ├── watch.py                 # 监听挂载/定时触发增量运行
 │   ├── util/
 │   │   ├── hashing.py           # sha256（分块）、dHash/pHash（感知哈希）
@@ -366,6 +367,7 @@ afterglow status                  # 各阶段 pending/done/failed 计数、最�
 afterglow undo    [--run ID | --last | --all] [--dry-run]
 afterglow retry   --stage NAME    # reset_stage(failed) 后 run 该阶段
 afterglow bench   --sample N      # 调 scripts/bench_models.py
+afterglow dedup   FOLDER [--output DIR]   # RAW 查重报告，只读（见 §12）
 afterglow doctor                  # 依赖、GPU、模型、服务健康检查，输出表格
 ```
 退出码：0 成功，1 配置/参数错误，2 运行中有 failed，3 外部依赖不可用。
@@ -581,3 +583,18 @@ class ImmichClient:                       # httpx，header x-api-key；所有方
 - **源盘未挂载保护**：`index` 扫描到 0 个文件而目录库里有文件时直接报错，不标记缺失；阶段中止时 `afterglow run` 退出码为 2。
 - **路径反查**：`publish` 把 `organized 路径 → file id` 记入 `kv["organized:<path>"]`，供 `people` 从 Immich 资产路径找回文件（`copy_picks` 模式下精选是实体副本，无法靠解析符号链接）。
 - **Immich 挂载**：compose 把 source、organized、output 都按宿主机相同路径只读挂入容器，Afterglow 记录的路径在容器内同样有效；端口只绑定 127.0.0.1。
+
+## 12. RAW 查重报告（`afterglow/dedup.py`，第一版）
+
+`afterglow dedup FOLDER [--output DIR]`：独立于流水线的**只读**命令，不读写 `afterglow.db`，不需要配置文件，不提供删除功能。
+
+- **安全边界**：如果找得到配置文件，`FOLDER` 不得与 `paths.source` 重叠（第一版只用于测试照片）；报告目录不得位于 `FOLDER` 内。不跟随符号链接，跳过隐藏文件和 `index` 跳过的系统目录。
+- **重复的定义**：扩展名 ∈ `RAW_EXTENSIONS` 且内容逐字节相同。依次比较大小、前 64 KiB、整个文件的 sha256。连拍和相似照片不算；空文件列为问题。
+- **关联文件**（同目录，不区分大小写）：
+  - 修图记录 `xmp | dtdata | pp3 | dop`：`<名>.<ext>.xmp` 是版本 0，`<名>_NN.<ext>.xmp` 是 darktable 的第 NN 个版本（真有名为 `<名>_NN.<ext>` 的 RAW 时归它）；`<名>.xmp` 是 Adobe 写法。同一版本的 XMP 与 `.dtdata` 作为整体比较。
+  - 导出图和机内 JPEG：主文件名相同，或以 RAW 主文件名加空格、`_`、`-`、`(` 开头，取最长匹配；也查 `darktable_exported/`、`exports/`、`export/` 子目录。
+- **XMP 比较**：去掉导入/修改/导出/打印时间戳与 `DerivedFrom` 后比较规范化 XML；无法解析则比较原始字节。其余任何差异（含评分、标签）都算不同。
+- **结论**：每组保留关联内容最多的一份（`keep`）；其余副本只有在全部关联内容都被**某一份**保留副本包含时才是 `redundant`，否则为 `keep_edits`。关联文件读不出来时按独有内容处理。
+- **可节省空间**：所有 `redundant` 副本及其关联文件的字节数；与保留 RAW 共用的关联文件不计，仍有其他硬链接存在的数据不计。
+- **输出**：`dedup-<时间>.html`（自包含，中文）与同名 `.json`。退出码：0 成功，1 参数错误，2 有读不出或需检查的文件。
+- **暂不包含**：darktable 预览对比、删除、相似照片检测。
