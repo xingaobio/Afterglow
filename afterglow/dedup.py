@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 
 SIDECAR_EXTENSIONS = {"xmp", "dtdata", "pp3", "dop"}
 IMAGE_KINDS = {"jpeg", "heic", "png"}  # kind_of() maps TIFF and WebP to "png"
-EXPORT_DIRS = {"darktable_exported", "exports", "export"}
+SEPARATORS = " ._-("
 HEAD_BYTES = 64 * 1024
 
 # darktable numbers duplicate edits <stem>_NN.<ext>.xmp with at least two digits.
@@ -54,7 +54,7 @@ class RawCopy:
     path: Path
     stat: os.stat_result
     sidecars: dict[str, list[Path]] = field(default_factory=lambda: defaultdict(list))  # edit version -> files
-    others: list[Path] = field(default_factory=list)  # exports, camera JPEGs and their sidecars
+    others: list[Path] = field(default_factory=list)  # exports and any other file named after the RAW
     signature: frozenset[Hashable] = frozenset()
     verdict: str = KEEP
     reason: str = ""
@@ -63,6 +63,11 @@ class RawCopy:
     @property
     def companions(self) -> list[Path]:
         return sorted({p for files in self.sidecars.values() for p in files} | set(self.others))
+
+    @property
+    def unrecognized(self) -> list[Path]:
+        """Associated files of a type this tool does not know; compared by content like the others."""
+        return [p for p in self.companions if not _is_recognized(p)]
 
 
 @dataclass
@@ -86,12 +91,17 @@ class DedupResult:
 
 
 # --------------------------------------------------------------------------- scanning
+def _overlaps(a: Path, b: Path) -> bool:
+    a, b = a.resolve(), b.resolve()
+    return a == b or a in b.parents or b in a.parents
+
+
 def check_paths(root: Path, output: Path, protected: Path | None) -> None:
     """Refuse the configured photo library and any report location inside the scanned folder."""
     if not root.is_dir():
         raise DedupError(f"不是目录: {root}")
     root = root.resolve()  # a symlink to the library is still the library
-    if protected is not None and (is_under(root, protected) or is_under(protected, root)):
+    if protected is not None and _overlaps(root, protected):
         raise DedupError(f"第一版只用于测试照片，不扫描配置里的原始照片库 (paths.source): {protected}")
     if is_under(output.resolve(), root):
         raise DedupError(f"报告不能写进被扫描的目录，请用 --output 指定其他位置: {output}")
@@ -117,78 +127,82 @@ def _ext(path: Path) -> str:
     return path.suffix.lower().lstrip(".")
 
 
-def _stem_owners(stem: str, raws: list[RawCopy]) -> list[RawCopy]:
-    """RAWs whose stem equals `stem`, else the longest stem followed by a separator (IMG_1 for IMG_1-edit)."""
-    stem = stem.lower()
-    matches: list[tuple[int, RawCopy]] = []
-    for raw in raws:
-        own = raw.path.stem.lower()
-        if stem == own or (stem.startswith(own) and stem[len(own)] in " _-("):
-            matches.append((len(own), raw))
-    longest = max((n for n, _ in matches), default=0)
-    return [raw for n, raw in matches if n == longest]
+def _is_recognized(path: Path) -> bool:
+    return _ext(path) in SIDECAR_EXTENSIONS or kind_of(_ext(path)) in IMAGE_KINDS
 
 
-def _attach_sidecar(path: Path, raws: list[RawCopy]) -> bool:
-    """Attach a sidecar to its RAW(s); False when it belongs to none of them."""
-    target = path.stem  # IMG_1.CR2.xmp -> IMG_1.CR2;  IMG_1.xmp -> IMG_1
-    inner = Path(target)
-    if _ext(inner) in RAW_EXTENSIONS:
-        exact = [r for r in raws if r.path.name.lower() == target.lower()]
-        if exact:
-            for raw in exact:
-                raw.sidecars["0"].append(path)
+class _FolderIndex:
+    """RAW files of one folder by lower-case name and stem."""
+
+    def __init__(self, raws: list[RawCopy]) -> None:
+        self.names: dict[str, list[RawCopy]] = defaultdict(list)
+        self.stems: dict[str, list[RawCopy]] = defaultdict(list)
+        for raw in raws:
+            self.names[raw.path.name.lower()].append(raw)
+            self.stems[raw.path.stem.lower()].append(raw)
+
+    def owners(self, name: str) -> list[RawCopy]:
+        """RAWs whose name or stem is the longest prefix of `name` that ends at a separator.
+
+        IMG_1.CR3.acr -> IMG_1.CR3;  IMG_1.acr and IMG_1-edit.psd -> every RAW with the stem IMG_1.
+        """
+        name = name.lower()
+        for end in range(len(name), 0, -1):
+            if end < len(name) and name[end] not in SEPARATORS:
+                continue
+            found = self.names.get(name[:end]) or self.stems.get(name[:end])
+            if found:
+                return found
+        return []
+
+    def attach(self, path: Path) -> bool:
+        """Attach a non-RAW file to its RAW(s); False when it belongs to none of them."""
+        if _ext(path) in SIDECAR_EXTENSIONS and self._attach_edit(path):
             return True
-        m = _VERSION_RE.match(inner.stem)
-        if m is None:
-            return False
-        original = f"{m['stem']}{inner.suffix}".lower()
-        owners = [r for r in raws if r.path.name.lower() == original]
-        for raw in owners:
-            raw.sidecars[str(int(m["number"]))].append(path)
-        return bool(owners)
-    if kind_of(_ext(inner)) in IMAGE_KINDS:
-        owners = _stem_owners(inner.stem, raws)
+        owners = self.owners(path.name)
         for raw in owners:
             raw.others.append(path)
         return bool(owners)
-    owners = [r for r in raws if r.path.stem.lower() == target.lower()]
-    for raw in owners:
-        raw.sidecars["shared"].append(path)  # Adobe style <stem>.xmp
-    return bool(owners)
+
+    def _attach_edit(self, path: Path) -> bool:
+        target = path.stem.lower()  # IMG_1.CR2.xmp -> img_1.cr2;  IMG_1.xmp -> img_1
+        inner = Path(target)
+        owners, version = self.names.get(target), "0"
+        if not owners and _ext(inner) in RAW_EXTENSIONS and (m := _VERSION_RE.match(inner.stem)):
+            owners, version = self.names.get(f"{m['stem']}{inner.suffix}"), str(int(m["number"]))
+        if not owners:
+            owners, version = self.stems.get(target), "shared"  # Adobe style <stem>.xmp
+        for raw in owners or []:
+            raw.sidecars[version].append(path)
+        return bool(owners)
 
 
 def _collect(folders: dict[Path, list[Path]], problems: list[tuple[Path, str]]) -> tuple[list[RawCopy], list[Path]]:
-    by_folder: dict[Path, list[RawCopy]] = {}
+    """All RAWs with their associated files, and the sidecars that belong to none."""
+    raws: list[RawCopy] = []
+    indexes: dict[Path, _FolderIndex] = {}
     for folder, files in folders.items():
-        raws: list[RawCopy] = []
+        own: list[RawCopy] = []
         for path in files:
             if _ext(path) not in RAW_EXTENSIONS:
                 continue
             try:
-                raws.append(RawCopy(path, path.stat()))
+                own.append(RawCopy(path, path.stat()))
             except OSError as exc:
                 problems.append((path, f"无法读取: {exc.strerror}"))
-        by_folder[folder] = raws
+        indexes[folder] = _FolderIndex(own)
+        raws.extend(own)
 
     orphans: list[Path] = []
     for folder, files in folders.items():
-        candidates = [by_folder[folder]]
-        if folder.name.lower() in EXPORT_DIRS and folder.parent in by_folder:
-            candidates.append(by_folder[folder.parent])
+        # Exports and some editors' settings live in subfolders (darktable_exported/, CaptureOne/Settings/).
+        nearest = [indexes[f] for f in (folder, *folder.parents) if f in indexes and indexes[f].names]
         for path in files:
-            ext = _ext(path)
-            if ext in SIDECAR_EXTENSIONS:
-                if not any(_attach_sidecar(path, raws) for raws in candidates):
-                    orphans.append(path)
-            elif kind_of(ext) in IMAGE_KINDS:
-                for raws in candidates:
-                    owners = _stem_owners(path.stem, raws)
-                    for raw in owners:
-                        raw.others.append(path)
-                    if owners:
-                        break
-    return [r for raws in by_folder.values() for r in raws], orphans
+            if _ext(path) in RAW_EXTENSIONS:
+                continue
+            if not any(index.attach(path) for index in nearest) and _ext(path) in SIDECAR_EXTENSIONS:
+                orphans.append(path)
+    return raws, orphans
 
 
 # --------------------------------------------------------------------------- comparing
@@ -275,7 +289,7 @@ def _judge(group: DuplicateGroup, root: Path, problems: list[tuple[Path, str]]) 
             raw.verdict = REDUNDANT
             where = cover.path.relative_to(root)
             raw.reason = (f"RAW 与关联内容都已包含在 {where}" if raw.signature
-                          else f"没有修图记录或导出图，RAW 与 {where} 完全相同")
+                          else f"没有关联文件，RAW 与 {where} 完全相同")
         elif kept:
             raw.verdict = KEEP_EDITS
             raw.reason = "RAW 相同，但带有其他保留副本没有的修图记录或关联文件"
@@ -355,6 +369,7 @@ def to_dict(result: DedupResult) -> dict[str, Any]:
                         "path": rel(c.path), "size": c.stat.st_size, "verdict": c.verdict, "reason": c.reason,
                         "reclaimable_bytes": c.freed, "edit_versions": len(c.sidecars),
                         "companions": [rel(p) for p in c.companions],
+                        "unrecognized": [rel(p) for p in c.unrecognized],
                     }
                     for c in g.copies
                 ],
@@ -385,7 +400,9 @@ def build_html(result: DedupResult) -> str:
         out.append(f'<h2>第 {n} 组：{len(group["copies"])} 份相同的 RAW</h2><div class="card"><table>'
                    '<tr><th>建议</th><th>文件</th><th>理由</th><th class="n">可节省</th></tr>')
         for c in group["copies"]:
-            files = "".join(f"<br><code>{_e(p)}</code>" for p in c["companions"])
+            unknown = set(c["unrecognized"])
+            files = "".join(f"<br><code>{_e(p)}</code>{'（未识别的附属文件）' if p in unknown else ''}"
+                            for p in c["companions"])
             detail = f'<div class="muted">关联文件：{files}</div>' if files else '<div class="muted">无关联文件</div>'
             cls = "" if c["verdict"] == REDUNDANT else ' class="ok"'
             name = f'<code>{_e(c["path"])}</code> <span class="muted">{_fmt_bytes(c["size"])}</span>'

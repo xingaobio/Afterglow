@@ -124,6 +124,68 @@ def test_exports_use_longest_stem_and_export_folder(root: Path) -> None:
     assert dedup.KEEP_EDITS in verdicts(result).values()
 
 
+UNRECOGNIZED = [
+    "IMG_1.CR3.acr", "IMG_1.acr", "IMG_1.on1", "IMG_1.CR3.cos", "IMG_1.nksc", "IMG_1.WAV", "IMG_1.psd", "IMG_1.mp4",
+    "img_1-edit.psd", "IMG_1",
+]
+
+
+@pytest.mark.parametrize("name", UNRECOGNIZED)
+def test_unrecognized_companion_protects_its_copy(root: Path, name: str) -> None:
+    put(root, "a/IMG_1.CR3")
+    put(root, "backup/old/IMG_1.CR3")
+    put(root, f"backup/old/{name}", b"only here")
+    result = dedup.scan(root)
+    assert verdicts(result) == {"backup/old/IMG_1.CR3": dedup.KEEP, "a/IMG_1.CR3": dedup.REDUNDANT}
+    data = dedup.to_dict(result)
+    assert data["groups"][0]["copies"][0]["unrecognized"] == [f"backup/old/{name}"]
+    assert "未识别的附属文件" in dedup.build_html(result)
+
+
+@pytest.mark.parametrize("name", UNRECOGNIZED)
+def test_unrecognized_companion_compared_by_content(root: Path, name: str) -> None:
+    for folder in ("a", "b"):
+        put(root, f"{folder}/IMG_1.CR3")
+        put(root, f"{folder}/{name}", b"same")
+    result = dedup.scan(root)
+    assert sorted(verdicts(result).values()) == [dedup.KEEP, dedup.REDUNDANT]
+    assert result.freed == len(RAW) + 4
+    put(root, f"b/{name}", b"diff")
+    result = dedup.scan(root)
+    assert sorted(verdicts(result).values()) == [dedup.KEEP, dedup.KEEP_EDITS]
+    assert result.freed == 0
+
+
+@pytest.mark.parametrize("name", ["CaptureOne/Settings/IMG_1.CR3.cos", "NKSC_PARAM/IMG_1.CR3.nksc", "web/IMG_1.jpg"])
+def test_companion_in_subfolder_protects_its_copy(root: Path, name: str) -> None:
+    put(root, "a/IMG_1.CR3")
+    put(root, "backup/old/IMG_1.CR3")
+    put(root, f"backup/old/{name}", b"only here")
+    assert verdicts(dedup.scan(root))["backup/old/IMG_1.CR3"] == dedup.KEEP
+
+
+@pytest.mark.parametrize(
+    "name", ["IMG_1.psd.xmp", "IMG_1-edit.xmp", "IMG_1_1.CR3.xmp", "IMG_1.CR3.out.pp3", "IMG_1.CR3.jpg"]
+)
+def test_unusual_sidecar_and_export_names_protect_their_copy(root: Path, name: str) -> None:
+    put(root, "a/IMG_1.CR3")
+    put(root, "backup/old/IMG_1.CR3")
+    put(root, f"backup/old/{name}", b"only here")
+    result = dedup.scan(root)
+    assert verdicts(result)["backup/old/IMG_1.CR3"] == dedup.KEEP
+    assert result.orphans == []
+
+
+def test_companion_prefers_full_raw_name_and_ignores_other_stems(root: Path) -> None:
+    put(root, "IMG_1.CR3")
+    put(root, "IMG_1.NEF")
+    put(root, "IMG_1.NEF.acr", b"edit")
+    put(root, "IMG_10.psd", b"other photo")
+    result = dedup.scan(root)
+    assert companions(result, "IMG_1.NEF") == {"IMG_1.NEF.acr"}
+    assert companions(result, "IMG_1.CR3") == set()
+
+
 def test_companion_shared_with_a_kept_raw_is_not_counted(root: Path) -> None:
     put(root, "a/IMG_1.CR2")
     put(root, "a/IMG_1.jpg", b"jpeg")
@@ -194,5 +256,10 @@ def test_cli_refuses_library_and_output_inside_folder(root: Path, tmp_path: Path
     for folder in (root, root / "a", tmp_path, link):
         args = ["dedup", str(folder), "--output", str(tmp_path.parent / "never"), "--config", str(config)]
         assert cli.main(args) == cli.EXIT_CONFIG
+    config.write_text(f'[paths]\nsource = "{tmp_path / "elsewhere" / "library"}"\n', encoding="utf-8")
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "library").symlink_to(root / "a")  # source is a link into the scanned folder
+    args = ["dedup", str(root), "--output", str(tmp_path / "never"), "--config", str(config)]
+    assert cli.main(args) == cli.EXIT_CONFIG
     assert cli.main(["dedup", str(root), "--output", str(root / "out")]) == cli.EXIT_CONFIG
     assert not (root / "out").exists()

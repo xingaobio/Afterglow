@@ -588,11 +588,11 @@ class ImmichClient:                       # httpx，header x-api-key；所有方
 
 `afterglow dedup FOLDER [--output DIR]`：独立于流水线的**只读**命令，不读写 `afterglow.db`，不需要配置文件，不提供删除功能。
 
-- **安全边界**：如果找得到配置文件，`FOLDER` 不得与 `paths.source` 重叠（第一版只用于测试照片）；报告目录不得位于 `FOLDER` 内。不跟随符号链接，跳过隐藏文件和 `index` 跳过的系统目录。
+- **安全边界**：如果找得到配置文件，`FOLDER` 不得与 `paths.source` 重叠（两者先解析符号链接；第一版只用于测试照片）；报告目录不得位于 `FOLDER` 内。不跟随符号链接，跳过隐藏文件和 `index` 跳过的系统目录。
 - **重复的定义**：扩展名 ∈ `RAW_EXTENSIONS` 且内容逐字节相同。依次比较大小、前 64 KiB、整个文件的 sha256。连拍和相似照片不算；空文件列为问题。
-- **关联文件**（同目录，不区分大小写）：
+- **关联文件**（不区分大小写；先在同目录找 RAW，找不到再逐级向上找，因此 `darktable_exported/`、`CaptureOne/Settings/`、`NKSC_PARAM/` 等子目录里的文件也算）：
   - 修图记录 `xmp | dtdata | pp3 | dop`：`<名>.<ext>.xmp` 是版本 0，`<名>_NN.<ext>.xmp` 是 darktable 的第 NN 个版本（真有名为 `<名>_NN.<ext>` 的 RAW 时归它）；`<名>.xmp` 是 Adobe 写法。同一版本的 XMP 与 `.dtdata` 作为整体比较。
-  - 导出图和机内 JPEG：主文件名相同，或以 RAW 主文件名加空格、`_`、`-`、`(` 开头，取最长匹配；也查 `darktable_exported/`、`exports/`、`export/` 子目录。
+  - 其他**任何扩展名**的文件（导出图、机内 JPEG、`.acr`、`.on1`、`.cos`、`.wav`、`.psd` 等）：文件名以 RAW 的完整文件名或主文件名开头，后面结束或接空格、`.`、`_`、`-`、`(`，取最长匹配。按内容比较，内容独有则该副本必须保留；类型不认识的在报告里标为“未识别的附属文件”（JSON 的 `unrecognized`）。
 - **XMP 比较**：去掉导入/修改/导出/打印时间戳与 `DerivedFrom` 后比较规范化 XML；无法解析则比较原始字节。其余任何差异（含评分、标签）都算不同。
 - **结论**：每组保留关联内容最多的一份（`keep`）；其余副本只有在全部关联内容都被**某一份**保留副本包含时才是 `redundant`，否则为 `keep_edits`。关联文件读不出来时按独有内容处理。
 - **可节省空间**：所有 `redundant` 副本及其关联文件的字节数；与保留 RAW 共用的关联文件不计，仍有其他硬链接存在的数据不计。
