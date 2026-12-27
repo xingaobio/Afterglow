@@ -4,58 +4,50 @@
 
 [[item]]
 title = "修 PR 1 的附属文件判断"
-status = "todo"
-proposed = true
-note = "带 .acr、.psd、.wav 等文件的副本会被误标为多余。"
-link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+status = "doing"
+note = "已在 PR 1 修好，等合并。带 .acr、.psd、.wav 等文件的副本不再误标为多余。"
+link = "https://github.com/xingaobio/afterglow/pull/1"
 
 [[item]]
 title = "用 20 到 50 张 RAW 副本试查重报告"
 status = "blocked"
-proposed = true
-note = "等附属文件判断修好，以及一批测试照片。"
+note = "等 PR 1 合并，以及一批测试照片。"
 link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
 
 [[item]]
 title = "修原片安全和备份误报"
-status = "todo"
-proposed = true
-note = "输出目录可以设在原片目录内；dry-run 会真的写文件；空目录备份也记为成功。"
-link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+status = "doing"
+note = "已在 PR 3 修好，等合并。输出目录不能再设在原片目录内；模拟运行不写文件；空目录备份会报错。"
+link = "https://github.com/xingaobio/afterglow/pull/3"
 
 [[item]]
 title = "修撤销"
-status = "todo"
-proposed = true
-note = "会删掉旧 XMP；下次运行又恢复原样；Immich 相册不重建。"
-link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+status = "doing"
+note = "已在 PR 3 修好，等合并。旧 XMP 会恢复；撤销后不会再被放回来，直到执行 afterglow redo。"
+link = "https://github.com/xingaobio/afterglow/pull/3"
 
 [[item]]
 title = "修重试和首次运行"
-status = "todo"
-proposed = true
-note = "失败步骤不会自动重试；首次用 --only 会处理 0 张。"
-link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+status = "doing"
+note = "已在 PR 3 修好，等合并。失败的步骤下次运行自动重试；首次用 --only 就生效。"
+link = "https://github.com/xingaobio/afterglow/pull/3"
 
 [[item]]
 title = "修重新发布和损坏照片"
-status = "todo"
-proposed = true
-note = "换调色后发布失败；损坏的照片被当作精选。"
-link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+status = "doing"
+note = "已在 PR 3 修好，等合并。换调色后可以重新发布；损坏的照片不进整理库。"
+link = "https://github.com/xingaobio/afterglow/pull/3"
 
 [[item]]
 title = "加流程互斥锁和 CI"
-status = "todo"
-proposed = true
-note = "夜间、插盘和监视任务可能同时运行。"
-link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+status = "doing"
+note = "已在 PR 3 修好，等合并。同一时间只运行一个任务；每个 PR 自动跑测试。"
+link = "https://github.com/xingaobio/afterglow/pull/3"
 
 [[item]]
 title = "在 Ubuntu 主机上试跑几百张副本"
 status = "blocked"
-proposed = true
-note = "等前面的安全、撤销、重试、发布和互斥锁修好。顺便用 afterglow bench 实测速度。"
+note = "等 PR 3 合并。顺便用 afterglow bench 实测速度。"
 link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
 
 [[item]]
@@ -74,6 +66,5 @@ link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
 [[item]]
 title = "分批处理完整照片库"
 status = "blocked"
-proposed = true
 note = "等前面全部通过，并确认有独立备份。"
 link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"

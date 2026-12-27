@@ -229,8 +229,8 @@ def _attention(data: dict[str, Any], config: Config) -> list[tuple[str, str]]:
             if counts["failed"]:
                 since = min((f["since"] for f in data["failures"] if f["stage"] == stage), default=None)
                 out.append(("bad", f"{_e(_stage(stage))}有 {counts['failed']:,} 个文件失败，最早的在 {_when(since)}。"
-                                   "失败的文件不会自动重试，处理原因后执行 "
-                                   f"<code>afterglow retry --stage {_e(stage)}</code>。"))
+                                   "处理原因后，可以用 "
+                                   f"<code>afterglow retry --stage {_e(stage)}</code> 立即重试。"))
         if config.paths.backup is None:
             out.append(("warn", "没有设置备份盘（<code>paths.backup</code>），备份阶段会跳过。"))
         elif not data["last_backup"]:
