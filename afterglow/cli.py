@@ -72,6 +72,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run", type=int, dest="run_id", help="run ID")
     p.add_argument("--notify", action="store_true", help="同时发送通知")
 
+    p = sub.add_parser("dedup", parents=[common], help="RAW 查重报告（只读，不删除任何文件）")
+    p.add_argument("folder", type=Path, help="测试照片目录")
+    p.add_argument("--output", type=Path, default=Path("dedup-reports"), help="报告目录（默认 ./dedup-reports）")
+
     sub.add_parser("bench", parents=[common], help="模型基准测试（参数透传 scripts/bench_models.py）")
     sub.add_parser("doctor", parents=[common], help="依赖与服务健康检查")
     return parser
@@ -331,6 +335,26 @@ def cmd_retry(cfg: Config, args: argparse.Namespace) -> int:
     return _run_exit(report)
 
 
+def cmd_dedup(args: argparse.Namespace) -> int:
+    """Needs no config; when there is one, its paths.source is off limits."""
+    from afterglow import dedup
+
+    found = config_mod.find_config(args.config)
+    protected = config_mod.load(found).paths.source if found is not None else None
+    dedup.check_paths(args.folder, args.output, protected)
+    result = dedup.scan(args.folder)
+    html_path, json_path = dedup.write(result, args.output)
+    console = _console()
+    console.print(f"RAW {result.raw_count} 个，重复组 {len(result.groups)}，"
+                  f"可释放副本 {result.count(dedup.REDUNDANT)}，因内容独有而保留 {result.count(dedup.KEEP_EDITS)}")
+    console.print(f"可节省 {result.freed / 1024 ** 2:.1f} MB（没有改动任何照片）")
+    console.print(f"报告: {html_path}\n数据: {json_path}", soft_wrap=True, markup=False)
+    if result.problems:
+        console.print(f"[yellow]{len(result.problems)} 个文件或目录需要检查，见报告[/yellow]")
+        return EXIT_FAILED
+    return EXIT_OK
+
+
 def cmd_bench(rest: list[str]) -> int:
     script = Path(__file__).resolve().parent.parent / "scripts" / "bench_models.py"
     if not script.is_file():
@@ -368,6 +392,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "bench":
             return cmd_bench(rest)
+        if args.command == "dedup":
+            return cmd_dedup(args)
         cfg = _load_config(args, require_source=args.command not in _NO_SOURCE)
         return _HANDLERS[args.command](cfg, args)
     except ConfigError as exc:
