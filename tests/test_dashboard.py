@@ -7,13 +7,14 @@ import json
 import os
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from afterglow import dashboard
 from afterglow.config import Config, Paths
-from afterglow.state import State
+from afterglow.state import State, now_iso
 
 
 @pytest.fixture
@@ -45,8 +46,9 @@ def test_stage_counts_failures_and_escaping(config: Config) -> None:
     state.set_step(c, "index", "failed", "<script>x</script>")
     state.set_analysis(a, pick=0, reject_reason="blurry")
     state.finish_run(run, 1, 2, 0)
-    assert state.failure_groups() == [
-        {"stage": "index", "error": "<script>x</script>", "count": 2, "example": "/src/<c>.arw"}]
+    [group] = state.failure_groups()
+    assert group.pop("since")
+    assert group == {"stage": "index", "error": "<script>x</script>", "count": 2, "example": "/src/<c>.arw"}
     state.close()
 
     html = page(config)
@@ -68,7 +70,31 @@ def test_unfinished_run(config: Config, monkeypatch: pytest.MonkeyPatch, alive: 
     state.finish_run(run, 0, 0, 0)
     assert state.recent_runs()[0]["progress"] is None
     state.close()
-    assert "最近一次 #1：完成" in page(config)
+    assert "最近一次 #1：处理 0 个文件" in page(config)
+
+
+def test_running_run_leads_even_when_a_newer_one_finished(config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dashboard, "_is_alive", lambda pid: True)
+    state = State(config.paths.db)
+    older = state.start_run(["process"])
+    state.set_run_progress(older, "process")
+    state.finish_run(state.start_run(["index"]), 1, 0, 0)
+    state.close()
+    assert "正在运行 #1：调色导出" in page(config)
+
+
+def test_run_without_files_and_empty_backup_are_flagged(config: Config, tmp_path: Path) -> None:
+    config = replace(config, paths=replace(config.paths, backup=tmp_path / "backup"))
+    state = State(config.paths.db)
+    state.finish_run(state.start_run(["index"]), 0, 0, 0)
+    state.set("last_backup_ok", now_iso())
+    state.set("last_backup_files", "0")
+    html = page(config)
+    assert "没有处理任何文件" in html and "这次备份不能算数" in html
+    state.set("last_backup_files", "1200")
+    add(state, "a.arw")
+    state.close()
+    assert "，1,200 个文件" in page(config)
 
 
 def test_dead_pid_is_not_alive() -> None:

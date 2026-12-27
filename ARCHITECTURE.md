@@ -589,7 +589,8 @@ class ImmichClient:                       # httpx，header x-api-key；所有方
 `afterglow dashboard` 写 `paths.reports/dashboard.html`（自包含，中文）；每次 `run` / `retry` / `watch` 生成运行报告后自动更新（受 `report.enabled` 控制）。`--serve` 在 `127.0.0.1` 提供同一页面，每 10 秒重新读取数据，并只提供 `paths.reports` 下的 `.html`；拒绝 `Host` 不是本机名的请求。监控页不提供任何操作按钮，数据库不存在时不创建。
 
 - **流程状态**：各阶段 `steps` 计数、最近 20 次运行、当前仍为 `failed` 的步骤（按阶段和错误信息合并）。
-- **运行中与异常退出**：`pipeline` 进入每个阶段时写 `kv["run_progress:<run_id>"] = {pid, stage, since}`，`finish_run` 时删除。未结束的运行若 pid 仍是 Afterglow 进程则为“运行中”，否则为“异常退出”。
+- **运行中与异常退出**：`pipeline` 进入每个阶段时写 `kv["run_progress:<run_id>"] = {pid, stage, since}`，`finish_run` 时删除。键按运行编号区分，运行重叠时互不覆盖。全局阶段抛出的异常写进 `runs.note`，因为它不留下失败的 `steps`。未结束的运行若 pid 仍是 Afterglow 进程则为“运行中”，否则为“异常退出”。
+- **需要处理**：页首列出异常退出、失败数和最早失败时间、处理 0 个文件的运行、备份缺失或过期。`backup` 通过校验时另记 `kv["last_backup_files"]`，为 0 时不当作有效备份。
 - **分析记录**：精选、淘汰原因、分组计数；`paths.reports` 下所有 `dedup-*.json`（§12 的查重报告）。
-- **项目计划**：仓库根目录的 `plan.toml`，每项为 `title`、`status`（`doing | blocked | todo | done`）、可选 `note` 和 `link`（仅 https）。格式错误时页面提示，不影响其他部分。
+- **项目计划**：仓库根目录的 `plan.toml`，每项为 `title`、`status`（`doing | todo | blocked | done`）、可选 `note`、`link`（仅 https）和 `proposed = true`（尚未确认的建议）。格式错误时页面提示，不影响其他部分。
 - 页面时间为本机时区；数据库仍为 UTC。

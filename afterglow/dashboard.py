@@ -33,7 +33,7 @@ _STAGE_LABELS = {
 }
 # step status -> (label, css class), in the order the bar is drawn
 _STEP_LABELS = {"done": "完成", "skipped": "跳过", "failed": "失败", "pending": "待处理"}
-_PLAN_LABELS = {"doing": "进行中", "blocked": "等待中", "todo": "待办", "done": "已完成"}
+_PLAN_LABELS = {"doing": "进行中", "todo": "待办", "blocked": "等待中", "done": "已完成"}
 
 _CSS = """
 :root{color-scheme:light;--page:#f9f9f9;--surface:#fff;--ink:#191919;--ink2:#666;--line:#e7e7e7;--track:#e7e7e7;
@@ -99,10 +99,12 @@ def _run_state(run: dict[str, Any]) -> tuple[str, str]:
         return "阶段中止", "bad"
     if run["failed"]:
         return "有失败", "bad"
+    if not run["ok"] and not run["skipped"] and "dry-run" not in note:
+        return "处理 0 个文件", ""
     return ("模拟运行", "") if "dry-run" in note else ("完成", "good")
 
 
-def load_plan(path: Path) -> list[dict[str, str]]:
+def load_plan(path: Path) -> list[dict[str, Any]]:
     """Items of plan.toml; raises ValueError when the file is malformed."""
     if not path.is_file():
         return []
@@ -141,9 +143,9 @@ def _dedup_reports(folder: Path) -> list[dict[str, Any]]:
 def collect(config: Config, plan_file: Path | None = None) -> dict[str, Any]:
     """Everything the page shows.  `library` is None until the first `afterglow setup` or `run`."""
     data: dict[str, Any] = {
-        "now": datetime.now(UTC), "library": None, "runs": [], "failures": [], "rejects": {}, "events": [],
-        "last_backup": None, "reports": {}, "dedup": _dedup_reports(config.paths.reports), "plan": [],
-        "plan_error": None,
+        "now": datetime.now(UTC), "library": None, "runs": [], "failures": [], "rejects": {},
+        "last_backup": None, "backup_files": None, "reports": {},
+        "dedup": _dedup_reports(config.paths.reports), "plan": [], "plan_error": None,
     }
     try:
         data["plan"] = load_plan(plan_file or PLAN_FILE)
@@ -153,7 +155,8 @@ def collect(config: Config, plan_file: Path | None = None) -> dict[str, Any]:
         state = State(config.paths.db)
         try:
             data.update(library=state.stats(), runs=state.recent_runs(), failures=state.failure_groups(),
-                        rejects=state.reject_counts(), last_backup=state.get("last_backup_ok"))
+                        rejects=state.reject_counts(), last_backup=state.get("last_backup_ok"),
+                        backup_files=state.get("last_backup_files"))
         finally:
             state.close()
     for run in data["runs"]:
@@ -193,7 +196,7 @@ def _headline(data: dict[str, Any]) -> tuple[str, str]:
     runs = data["runs"]
     if not runs:
         return "流水线还没有运行过", "先运行 afterglow doctor 检查环境，再用 afterglow run --dry-run 试跑。"
-    run = runs[0]
+    run = next((r for r in runs if _run_state(r)[0] == "运行中"), runs[0])  # runs can overlap
     label, _ = _run_state(run)
     counts = f"成功 {run['ok']:,}，失败 {run['failed']:,}，跳过 {run['skipped']:,}。"
     if label == "运行中":
@@ -217,15 +220,23 @@ def _attention(data: dict[str, Any], config: Config) -> list[tuple[str, str]]:
             where = f"，停在“{_e(_stage(run['progress']['stage']))}”" if run["progress"] else ""
             out.append((cls, f"运行 #{run['id']} {label}{where}。请查看日志 <code>{_e(config.paths.logs)}</code>；"
                              "再次执行 <code>afterglow run</code> 会从未完成的文件继续。"))
+        if label == "处理 0 个文件" and (not data["library"]["files_total"]
+                                   or any(c["pending"] for c in data["library"]["steps"].values())):
+            out.append(("warn", f"运行 #{run['id']} 正常结束，但没有处理任何文件，而图库为空或仍有待处理的文件。"
+                                "请检查源盘是否已挂载，以及 <code>--only</code> 的路径。"))
     if data["library"]:
         for stage, counts in data["library"]["steps"].items():
             if counts["failed"]:
-                out.append(("bad", f"{_e(_stage(stage))}有 {counts['failed']:,} 个文件失败。处理原因后执行 "
+                since = min((f["since"] for f in data["failures"] if f["stage"] == stage), default=None)
+                out.append(("bad", f"{_e(_stage(stage))}有 {counts['failed']:,} 个文件失败，最早的在 {_when(since)}。"
+                                   "失败的文件不会自动重试，处理原因后执行 "
                                    f"<code>afterglow retry --stage {_e(stage)}</code>。"))
         if config.paths.backup is None:
             out.append(("warn", "没有设置备份盘（<code>paths.backup</code>），备份阶段会跳过。"))
         elif not data["last_backup"]:
             out.append(("warn", "还没有通过校验的备份。"))
+        elif data["backup_files"] == "0":
+            out.append(("bad", "最近一次备份里没有任何文件，源盘可能没有挂载。这次备份不能算数。"))
         elif data["now"] - datetime.fromisoformat(data["last_backup"]) > BACKUP_MAX_AGE:
             out.append(("warn", f"上次通过校验的备份是 {_when(data['last_backup'])}，"
                                 f"已超过 {BACKUP_MAX_AGE.days} 天。"))
@@ -246,6 +257,8 @@ def _stages_html(data: dict[str, Any]) -> str:
             text = "按整个图库运行，不逐个文件计数"
             if stage == "backup":
                 text = f"上次通过校验：{_when(data['last_backup'])}"
+                if data["backup_files"]:
+                    text += f"，{int(data['backup_files']):,} 个文件"
             out.append(f'<tr>{name}<td colspan="5" class="muted">{text}</td></tr>')
             continue
         counts = data["library"]["steps"][stage]
@@ -267,12 +280,13 @@ def _runs_html(data: dict[str, Any]) -> str:
         names = "全部" if len(stages) == len(STAGE_ORDER) else "、".join(_stage(s) for s in stages)
         end = run["finished_at"] or (data["now"] if label == "运行中" else None)
         page = data["reports"].get(run["id"])
+        note = f'<div class="muted">{_e(run["note"])}</div>' if run["note"] and run["note"] != "dry-run" else ""
         # The totals are only written when a run ends.
         totals = ([f"{run['ok']:,}", f"{run['failed']:,}", f"{run['skipped']:,}"] if run["finished_at"] else ["-"] * 3)
         out.append(
             f'<tr><td>#{run["id"]}</td><td class="nw"><span class="dot {cls}"></span>{label}</td>'
             f'<td class="nw">{_when(run["started_at"])}</td>'
-            f'<td class="nw">{_duration(run["started_at"], end) if end else "-"}</td><td>{_e(names) or "-"}</td>'
+            f'<td class="nw">{_duration(run["started_at"], end) if end else "-"}</td><td>{_e(names) or "-"}{note}</td>'
             f'<td class="n">{totals[0]}</td><td class="n{" bad" if run["failed"] else ""}">{totals[1]}</td>'
             f'<td class="n">{totals[2]}</td><td>{_link(page, "打开") if page else "-"}</td></tr>')
     out.append("</table>")
@@ -280,10 +294,12 @@ def _runs_html(data: dict[str, Any]) -> str:
 
 
 def _failures_html(data: dict[str, Any]) -> str:
-    out = ['<table class="wide"><tr><th>阶段</th><th>错误</th><th>示例文件</th><th class="n">文件数</th></tr>']
+    out = ['<table class="wide"><tr><th>阶段</th><th>错误</th><th>示例文件</th><th>最早时间</th>'
+           '<th class="n">文件数</th></tr>']
     for f in data["failures"]:
         out.append(f'<tr><td class="nw">{_e(_stage(f["stage"]))}</td><td>{_e(f["error"] or "没有错误信息")}</td>'
-                   f'<td><code>{_e(f["example"])}</code></td><td class="n">{f["count"]:,}</td></tr>')
+                   f'<td><code>{_e(f["example"])}</code></td><td class="nw">{_when(f["since"])}</td>'
+                   f'<td class="n">{f["count"]:,}</td></tr>')
     out.append("</table>")
     return "".join(out)
 
@@ -318,6 +334,8 @@ def _plan_html(data: dict[str, Any]) -> str:
             title = _e(item["title"])
             if link.startswith("https://"):
                 title = f'<a href="{_e(link)}">{title}</a>'
+            if item.get("proposed"):
+                title += ' <span class="muted">建议</span>'
             out.append(f'<tr><td style="width:38%">{title}</td><td class="muted">{_e(item.get("note", ""))}</td></tr>')
         out.append("</table>")
     return "".join(out)

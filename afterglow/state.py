@@ -733,7 +733,8 @@ class State:
         return [
             dict(r)
             for r in self._query(
-                "SELECT s.stage AS stage, COALESCE(s.error, '') AS error, COUNT(*) AS count, MIN(f.path) AS example "
+                "SELECT s.stage AS stage, COALESCE(s.error, '') AS error, COUNT(*) AS count, MIN(f.path) AS example, "
+                "MIN(s.updated_at) AS since "
                 "FROM steps s JOIN files f ON f.id=s.file_id WHERE s.status='failed' "
                 "GROUP BY s.stage, COALESCE(s.error, '') ORDER BY count DESC, s.stage LIMIT ?",
                 (limit,),

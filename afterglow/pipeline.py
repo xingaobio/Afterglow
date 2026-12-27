@@ -197,6 +197,10 @@ def run(
         aborted = [n for n, r in report.stages.items() if r.aborted]
         if aborted:
             report.note = (report.note + " aborted: " + ",".join(aborted)).strip()
+        # A global stage that raises leaves no failed step behind, so this note is its only record.
+        for r in report.stages.values():
+            if r.error and not r.aborted:
+                report.note = f"{report.note} {r.name}: {r.error[:200]}".strip()
         ctx.state.set_scope(None)
         ctx.state.finish_run(run_id, report.ok, report.failed, report.skipped, report.note)
     return report

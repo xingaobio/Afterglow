@@ -62,6 +62,7 @@ def test_rsync_and_verify_sets_kv(tmp_path, monkeypatch, verify):
     assert cmd[0] == "rsync" and "-a" in cmd and "--delete" not in cmd and "lost+found" in cmd
     assert cmd[-2] == f"{ctx.config.paths.source}/" and cmd[-1] == f"{tmp_path / 'backup' / 'source'}/"
     assert ctx.state.get("last_backup_ok")
+    assert ctx.state.get("last_backup_files") == "2"
     assert ctx.state.step(rec.id, "backup") == "done"
     assert tree_hashes(ctx.config.paths.source) == before
 

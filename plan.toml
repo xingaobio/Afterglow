@@ -1,19 +1,79 @@
 # Afterglow 项目计划，显示在监控页（afterglow dashboard）的“项目计划”一栏。
-# status: doing | blocked | todo | done。同一状态内按本文件的顺序显示。
-# note、link 可省略。
+# status: doing | todo | blocked | done。同一状态内按本文件的顺序显示。
+# 可选：note、link（https）、proposed = true（尚未确认的建议，确认后删掉这一行）。
 
 [[item]]
-title = "RAW 查重报告第一版"
+title = "修 PR 1 的附属文件判断"
+status = "todo"
+proposed = true
+note = "带 .acr、.psd、.wav 等文件的副本会被误标为多余。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+
+[[item]]
+title = "用 20 到 50 张 RAW 副本试查重报告"
 status = "blocked"
-note = "代码在 PR 1。还没有用真实 RAW 和 darktable 附属文件验证，需要一小批测试照片。"
-link = "https://github.com/xingaobio/afterglow/pull/1"
+proposed = true
+note = "等附属文件判断修好，以及一批测试照片。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
 
 [[item]]
-title = "在 Ubuntu 主机上首次安装并试跑"
+title = "修原片安全和备份误报"
 status = "todo"
-note = "先 afterglow doctor，再用 afterglow run --dry-run 和 --only 跑少量照片。LUMEN RAW、Immich、systemd 都还没有在真机上执行过。"
+proposed = true
+note = "输出目录可以设在原片目录内；dry-run 会真的写文件；空目录备份也记为成功。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
 
 [[item]]
-title = "实测处理速度"
+title = "修撤销"
 status = "todo"
-note = "用 afterglow bench 测 RTX 2000 的速度；README 里 1 TB 需要 3–5 天只是估算。"
+proposed = true
+note = "会删掉旧 XMP；下次运行又恢复原样；Immich 相册不重建。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+
+[[item]]
+title = "修重试和首次运行"
+status = "todo"
+proposed = true
+note = "失败步骤不会自动重试；首次用 --only 会处理 0 张。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+
+[[item]]
+title = "修重新发布和损坏照片"
+status = "todo"
+proposed = true
+note = "换调色后发布失败；损坏的照片被当作精选。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+
+[[item]]
+title = "加流程互斥锁和 CI"
+status = "todo"
+proposed = true
+note = "夜间、插盘和监视任务可能同时运行。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+
+[[item]]
+title = "在 Ubuntu 主机上试跑几百张副本"
+status = "blocked"
+proposed = true
+note = "等前面的安全、撤销、重试、发布和互斥锁修好。顺便用 afterglow bench 实测速度。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+
+[[item]]
+title = "修照片质量问题"
+status = "todo"
+proposed = true
+note = "连拍、焦点堆叠、HDR、时区、EXIF 和裁剪。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+
+[[item]]
+title = "接入小分类器、保护规则和操作标签"
+status = "todo"
+proposed = true
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+
+[[item]]
+title = "分批处理完整照片库"
+status = "blocked"
+proposed = true
+note = "等前面全部通过，并确认有独立备份。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
