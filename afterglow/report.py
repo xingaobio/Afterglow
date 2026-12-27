@@ -242,6 +242,8 @@ def notify(ctx: Context, path: Path, summary: dict[str, Any]) -> None:
 
 def finish_run(ctx: Context, run_id: int, do_notify: bool = True) -> Path | None:
     """Write the report (and notify) if enabled.  Never raises; returns the report path or None."""
+    from afterglow import dashboard
+
     if not ctx.config.report.enabled:
         return None
     try:
@@ -249,6 +251,10 @@ def finish_run(ctx: Context, run_id: int, do_notify: bool = True) -> Path | None
     except Exception as exc:
         log.warning("生成报告失败: %s: %s", type(exc).__name__, exc)
         return None
+    try:
+        dashboard.write(ctx.config)
+    except Exception as exc:
+        log.warning("更新监控页失败: %s: %s", type(exc).__name__, exc)
     if do_notify:
         try:
             notify(ctx, path, ctx.state.run_summary(run_id))

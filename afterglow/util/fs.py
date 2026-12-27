@@ -6,6 +6,7 @@ import contextlib
 import os
 import shutil
 import tempfile
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -40,6 +41,19 @@ def atomic_write_bytes(path: str | os.PathLike[str], data: bytes) -> None:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def atomic_copy(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    """copy2 through a temporary name, so an interrupted copy never leaves a truncated `dst`."""
+    target = Path(dst)
+    tmp = target.with_name(f".{uuid.uuid4().hex}.tmp")
+    try:
+        shutil.copy2(src, tmp)
         os.replace(tmp, target)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -132,7 +146,25 @@ class SafeFS:
         if self._dry("copy", src, d):
             return
         self._log("copy", src, d)
-        shutil.copy2(src, d)
+        atomic_copy(src, d)
+
+    def _stash(self, dst: Path) -> dict:
+        """Undo metadata for overwriting `dst`; its present content is kept under <work>/undo."""
+        if not dst.exists():
+            return {"overwrote": False}
+        backup = self.ctx.config.paths.work / "undo" / str(self.ctx.run_id) / f"{uuid.uuid4().hex}{dst.suffix}"
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        atomic_copy(dst, backup)
+        return {"overwrote": True, "backup": str(backup)}
+
+    def replace(self, src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        """Overwrite the existing file `dst` with a copy of `src`; undo brings the previous content back."""
+        d = _norm(dst)
+        self._guard_dst(d)
+        if self._dry("replace", src, d):
+            return
+        self._log("write_file", src, d, self._stash(d))
+        atomic_copy(src, d)
 
     def move(
         self,
@@ -160,5 +192,5 @@ class SafeFS:
         self.mkdir(dst.parent)
         if self._dry("write", dst):
             return
-        self._log("write_file", None, dst, {"overwrote": dst.exists()})
+        self._log("write_file", None, dst, self._stash(dst))
         atomic_write_bytes(dst, data)

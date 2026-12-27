@@ -102,10 +102,10 @@ def test_full_run(tmp_path: Path) -> None:
     assert (runs[0]["ok"], runs[0]["failed"], runs[0]["skipped"]) == (report.ok, report.failed, report.skipped)
     assert report.failed == 2 + 3 and report.ok == 2 + 5 and report.skipped == 1
 
-    # re-running processes nothing new for index (done/failed/skipped are not pending)
+    # re-running tries the two failed files again and leaves done/skipped ones alone
     FakeIndex.seen = []
     pipeline.run(ctx, stages=["index"])
-    assert FakeIndex.seen == []
+    assert FakeIndex.seen == [2]
 
 
 def test_stage_subset_and_only_paths(tmp_path: Path) -> None:
@@ -153,3 +153,16 @@ def test_load_stages_tolerates_missing_modules(monkeypatch: pytest.MonkeyPatch) 
     reg = pipeline.load_stages()  # real function; partial tree is fine
     assert isinstance(reg, dict)
     assert all(issubclass(cls, Stage) for cls in reg.values())
+
+
+def test_global_stage_error_is_kept_in_run_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Broken(FakeGroup):
+        def run(self, ctx: Context, batch: list[FileRecord]) -> list[StepOutcome]:
+            raise RuntimeError("boom")
+
+    monkeypatch.setitem(pipeline.REGISTRY, "group", Broken)
+    ctx = make_ctx(tmp_path, 1)
+    pipeline.run(ctx, ["group"])
+    [run] = ctx.state.recent_runs()
+    assert run["failed"] == 1 and run["note"] == "group: RuntimeError: boom"
+    assert run["progress"] is None

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 from collections.abc import Iterable, Sequence
@@ -20,6 +21,10 @@ from afterglow.stages.base import (
 )
 
 SCHEMA_VERSION = 1
+
+#: kv prefixes: file ids and Immich person ids whose published result was undone
+HELD_KEY = "undone_file:"
+HELD_PERSON_KEY = "undone_person:"
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS files (
@@ -107,6 +112,8 @@ CREATE TABLE IF NOT EXISTS outputs (
   created_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS ix_outputs_path ON outputs(path);
+
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY,
   started_at TEXT NOT NULL, finished_at TEXT,
@@ -168,6 +175,7 @@ class State:
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._scope: set[int] | None = None
+        self._scope_paths: list[str] | None = None
         self._requires: dict[str, tuple[str, ...]] = {}
         self._migrate()
 
@@ -185,6 +193,13 @@ class State:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    def snapshot(self) -> State:
+        """Independent in-memory copy: a dry run can write to it freely without touching the database."""
+        copy = State(Path(":memory:"))
+        with self._lock:
+            self._conn.backup(copy._conn)
+        return copy
 
     def _execute(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Cursor:
         """Run one write statement and commit."""
@@ -204,6 +219,36 @@ class State:
     def set_scope(self, file_ids: Iterable[int] | None) -> None:
         """Restrict `pending()` to these file ids (used by `run --only`); None clears the restriction."""
         self._scope = None if file_ids is None else set(file_ids)
+
+    def set_scope_paths(self, roots: Iterable[str] | None) -> None:
+        """Restrict steps to files at or below these absolute paths, including files not discovered yet."""
+        self._scope_paths = None if roots is None else [r.rstrip("/") or "/" for r in roots]
+
+    def _path_scope(self, column: str) -> tuple[str, list[Any]]:
+        """SQL condition (with a leading AND) and parameters for `set_scope_paths`; empty when unrestricted."""
+        if self._scope_paths is None:
+            return "", []
+        clauses: list[str] = []
+        params: list[Any] = []
+        for root in self._scope_paths:
+            prefix = root.rstrip("/") + "/"
+            clauses.append(f"{column}=? OR substr({column}, 1, ?)=?")
+            params += [root, len(prefix), prefix]
+        return f" AND ({' OR '.join(clauses) or '0'})", params
+
+    def count_in_scope(self) -> int:
+        """Files present in the catalog that `set_scope_paths` selects."""
+        cond, params = self._path_scope("path")
+        return self._query(f"SELECT COUNT(*) AS n FROM files WHERE missing=0{cond}", params)[0]["n"]
+
+    def count_pending(self, stage: str) -> int:
+        """Files in scope still pending for `stage`, whether or not their prerequisites are done."""
+        cond, params = self._path_scope("f.path")
+        return self._query(
+            "SELECT COUNT(*) AS n FROM steps s JOIN files f ON f.id=s.file_id "
+            f"WHERE s.stage=? AND s.status='pending' AND f.missing=0{cond}",
+            [stage, *params],
+        )[0]["n"]
 
     def set_requires_map(self, mapping: dict[str, tuple[str, ...]]) -> None:
         """Default prerequisites per stage, used by `pending()` when `requires` is not passed."""
@@ -356,6 +401,9 @@ class State:
                 return []
             sql += f" AND f.id IN ({','.join('?' * len(ids))})"
             params.extend(ids)
+        cond, scope_params = self._path_scope("f.path")
+        sql += cond
+        params.extend(scope_params)
         sql += " ORDER BY f.captured_at IS NULL, f.captured_at, f.id LIMIT ?"
         params.append(int(limit))
         return self._records(self._query(sql, params))
@@ -392,7 +440,31 @@ class State:
         sql = "UPDATE steps SET status='pending', error=NULL, updated_at=? WHERE stage=?"
         if only_failed:
             sql += " AND status='failed'"
-        return self._execute(sql, (now_iso(), stage)).rowcount
+        cond, params = self._path_scope("path")
+        if cond:
+            sql += f" AND file_id IN (SELECT id FROM files WHERE 1{cond})"
+        return self._execute(sql, [now_iso(), stage, *params]).rowcount
+
+    # ------------------------------------------------------------------ undone files
+    def hold_file(self, file_id: int) -> None:
+        """Leave this file alone in `publish` until `release_held`: an undo must survive the next run."""
+        self.set(f"{HELD_KEY}{file_id}", "1")
+
+    def held_files(self) -> set[int]:
+        rows = self._query("SELECT key FROM kv WHERE substr(key, 1, ?)=?", (len(HELD_KEY), HELD_KEY))
+        return {int(r["key"][len(HELD_KEY):]) for r in rows}
+
+    def release_held(self) -> int:
+        """Let `publish` place undone files again (all, or those selected by `set_scope_paths`)."""
+        ids = self.held_files()
+        if self._scope_paths is not None:
+            cond, params = self._path_scope("path")
+            ids &= {r["id"] for r in self._query(f"SELECT id FROM files WHERE 1{cond}", params)}
+        else:
+            self._execute("DELETE FROM kv WHERE substr(key, 1, ?)=?", (len(HELD_PERSON_KEY), HELD_PERSON_KEY))
+        for file_id in ids:
+            self.unset(f"{HELD_KEY}{file_id}")
+        return len(ids)
 
     def relocate_file(self, file_id: int, new_path: str, new_rel_path: str | None = None) -> None:
         """Record that a file was physically moved (organize.mode = move) so index does not mark it missing."""
@@ -550,9 +622,11 @@ class State:
         )
         return int(cur.lastrowid or 0)
 
-    def outputs(self, file_id: int | None = None, group_id: int | None = None, kind: str | None = None) -> list[dict]:
+    def outputs(
+        self, file_id: int | None = None, group_id: int | None = None, kind: str | None = None, path: str | None = None
+    ) -> list[dict]:
         clauses, params = [], []
-        for col, val in (("file_id", file_id), ("group_id", group_id), ("kind", kind)):
+        for col, val in (("file_id", file_id), ("group_id", group_id), ("kind", kind), ("path", path)):
             if val is not None:
                 clauses.append(f"{col}=?")
                 params.append(val)
@@ -623,6 +697,21 @@ class State:
             "UPDATE runs SET finished_at=?, ok=?, failed=?, skipped=?, note=? WHERE id=?",
             (now_iso(), ok, failed, skipped, note, run_id),
         )
+        self._execute("DELETE FROM kv WHERE key=?", (f"run_progress:{run_id}",))
+
+    def set_run_progress(self, run_id: int, stage: str) -> None:
+        """Record which stage an unfinished run is in, and its process, so a crash can be told from a live run."""
+        value = {"pid": os.getpid(), "stage": stage, "since": now_iso()}
+        self.set(f"run_progress:{run_id}", json.dumps(value))
+
+    def recent_runs(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Newest runs first; `progress` is {pid, stage, since} for a run that never reached `finish_run`."""
+        rows = self._query(
+            "SELECT r.*, k.value AS progress FROM runs r LEFT JOIN kv k ON k.key='run_progress:' || r.id "
+            "ORDER BY r.id DESC LIMIT ?",
+            (limit,),
+        )
+        return [{**dict(r), "progress": _loads(r["progress"])} for r in rows]
 
     def get(self, key: str, default: str | None = None) -> str | None:
         rows = self._query("SELECT value FROM kv WHERE key=?", (key,))
@@ -631,6 +720,9 @@ class State:
     def set(self, key: str, value: str) -> None:
         self._execute("INSERT INTO kv(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                       (key, value))
+
+    def unset(self, key: str) -> None:
+        self._execute("DELETE FROM kv WHERE key=?", (key,))
 
     # ------------------------------------------------------------------ run summary
     def run_summary(self, run_id: int, max_failures: int = 200) -> dict[str, Any]:
@@ -692,16 +784,9 @@ class State:
                 (start, end),
             )
         ]
-        rejects = {
-            r["reject_reason"]: r["n"]
-            for r in self._query(
-                "SELECT reject_reason, COUNT(*) AS n FROM analysis WHERE reject_reason IS NOT NULL "
-                "GROUP BY reject_reason"
-            )
-        }
         return {
             "run": run,
-            "rejects": rejects,
+            "rejects": self.reject_counts(),
             "stages": stages,
             "failures": failures,
             "outputs": outputs,
@@ -710,6 +795,28 @@ class State:
         }
 
     # ------------------------------------------------------------------ stats
+    def reject_counts(self) -> dict[str, int]:
+        return {
+            r["reject_reason"]: r["n"]
+            for r in self._query(
+                "SELECT reject_reason, COUNT(*) AS n FROM analysis WHERE reject_reason IS NOT NULL "
+                "GROUP BY reject_reason"
+            )
+        }
+
+    def failure_groups(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Steps that are failed right now, grouped by stage and error message, most frequent first."""
+        return [
+            dict(r)
+            for r in self._query(
+                "SELECT s.stage AS stage, COALESCE(s.error, '') AS error, COUNT(*) AS count, MIN(f.path) AS example, "
+                "MIN(s.updated_at) AS since "
+                "FROM steps s JOIN files f ON f.id=s.file_id WHERE s.status='failed' "
+                "GROUP BY s.stage, COALESCE(s.error, '') ORDER BY count DESC, s.stage LIMIT ?",
+                (limit,),
+            )
+        ]
+
     def newest_file_mtime(self) -> float | None:
         rows = self._query("SELECT MAX(mtime) AS m FROM files")
         return rows[0]["m"] if rows else None

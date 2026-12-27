@@ -230,11 +230,13 @@ class FakeState:
         })
         return len(self._outputs)
 
-    def outputs(self, file_id: int | None = None, group_id: int | None = None, kind: str | None = None) -> list[dict]:
+    def outputs(
+        self, file_id: int | None = None, group_id: int | None = None, kind: str | None = None, path: str | None = None
+    ) -> list[dict]:
         return [
             o for o in self._outputs
             if (file_id is None or o["file_id"] == file_id) and (group_id is None or o["group_id"] == group_id)
-            and (kind is None or o["kind"] == kind)
+            and (kind is None or o["kind"] == kind) and (path is None or o["path"] == path)
         ]
 
     # kv
@@ -243,6 +245,9 @@ class FakeState:
 
     def set(self, key: str, value: str) -> None:
         self.kv[key] = value
+
+    def held_files(self) -> set[int]:
+        return set()
 
 
 class FakeFS:

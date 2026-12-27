@@ -1,5 +1,5 @@
 # Afterglow — `afterglow watch`：挂载出现 / 定时 → 增量 run。
-# 与 afterglow-nightly / afterglow-run@ 可同时存在：GPU 阶段由 gpu.lock_file 文件锁互斥。
+# 与 afterglow-nightly / afterglow-run@ 可同时启用：同一时间只有一个任务运行（work/run.lock），后来的退出或稍后再试。
 [Unit]
 Description=Afterglow watch (incremental pipeline runs)
 Wants=afterglow-llm.service

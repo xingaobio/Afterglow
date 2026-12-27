@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -23,6 +24,8 @@ SCATTERED = "零散"
 IMMICH_CONTAINER_ROOT = "/mnt/afterglow"
 #: kv prefix: organized path -> file id (written by publish, read by people)
 ORGANIZED_KEY = "organized:"
+#: kv prefix: path of a placed `<stem>_edit.*` copy -> {file, src, dst}: its file id and both sides' `file_sig`
+EDIT_KEY = "edit:"
 IMMICH_WAIT_SECONDS = 1800
 BACKUP_FRESH = timedelta(hours=24)
 
@@ -38,6 +41,11 @@ XMP_TEMPLATE = """<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
 </x:xmpmeta>
 <?xpacket end="w"?>
 """
+
+
+def file_sig(path: Path) -> str:
+    st = path.stat()
+    return f"{st.st_size}:{st.st_mtime_ns}"
 
 
 def rating_for(analysis: dict[str, Any]) -> int:
@@ -90,16 +98,17 @@ class Publish(Stage):
         events = self._event_index(ctx)
         analyses = {f.id: (f.analysis or state.analysis(f.id) or {}) for f in files}
 
+        held = state.held_files()
         failed: dict[int, StepOutcome] = {}
         for rec in files:
-            if rec.pair_id is None and rec.is_image:
+            if rec.pair_id is None and rec.is_image and rec.id not in held:
                 try:
                     self._write_xmp(ctx, rec, analyses[rec.id])
                 except Exception as exc:
                     log.exception("XMP 写入失败: %s", rec.path)
                     failed[rec.id] = StepOutcome.failed(rec.id, exc)
 
-        placements = self._build_tree(ctx, files, by_id, analyses, events, failed)
+        placements = self._build_tree(ctx, files, by_id, analyses, events, failed, held)
         if ctx.immich is not None and not ctx.dry_run:
             try:
                 self._immich(ctx, placements, analyses, events)
@@ -169,6 +178,7 @@ class Publish(Stage):
         analyses: dict[int, dict[str, Any]],
         events: dict[int, dict[str, Any]],
         failed: dict[int, StepOutcome],
+        held: set[int],
     ) -> list[_Placement]:
         mode = self._effective_mode(ctx)
         used: dict[Path, str] = {}
@@ -179,7 +189,7 @@ class Publish(Stage):
             for fid in g["members"]:
                 if original is not None and fid != original:
                     original_of[fid] = int(original)
-        deferred = 0
+        deferred = unready = undone = 0
         for rec in files:
             main = by_id.get(rec.pair_id) if rec.pair_id is not None else rec
             if main is None:
@@ -187,6 +197,11 @@ class Publish(Stage):
             anchor = by_id.get(original_of.get(rec.id, -1), main)
             bucket = self._bucket(main, analyses.get(main.id, {}))
             place = _Placement(rec, main, bucket)
+            if rec.id not in held and not self._ready(main, analyses.get(main.id, {})):
+                # Never indexed or culled (corrupt file, or an earlier stage failed): it is not a keeper.
+                failed.setdefault(rec.id, StepOutcome.skipped(rec.id, "索引或选片未完成，暂不整理"))
+                unready += 1
+                continue
             group = events.get(anchor.id)
             if group is not None and not group.get("name"):
                 # The folder name is the event name.  Placing the file under a provisional name would
@@ -197,6 +212,10 @@ class Publish(Stage):
                 continue
             try:
                 dst = self._target(ctx, rec, anchor, bucket, events, used)
+                if rec.id in held:  # undone by the user; its name stays reserved
+                    failed[rec.id] = StepOutcome.skipped(rec.id, "已撤销，保持不动")
+                    undone += 1
+                    continue
                 # copy_picks: keepers get a real copy on the SSD (viewable with the drive unplugged),
                 # everything else stays a cheap symlink.
                 file_mode = mode
@@ -223,7 +242,15 @@ class Publish(Stage):
             placements.append(place)
         if deferred:
             log.warning("%d 个文件所在的事件还没有名字（视觉模型未完成），暂不放入目录树，下次运行再处理", deferred)
+        if unready:
+            log.warning("%d 个文件没有完成索引或选片，暂不放入目录树", unready)
+        if undone:
+            log.info("%d 个文件已被撤销，保持不动；要重新整理请运行 afterglow redo --stage publish", undone)
         return placements
+
+    @staticmethod
+    def _ready(main: FileRecord, analysis: dict[str, Any]) -> bool:
+        return main.sha256 is not None if main.is_video else bool(analysis)
 
     def _target(
         self, ctx: Context, rec: FileRecord, main: FileRecord, bucket: str, events: dict[int, dict[str, Any]],
@@ -286,7 +313,24 @@ class Publish(Stage):
         if target in used and used[target] != str(src):
             target = target.with_name(f"{target.stem}_{(rec.sha256 or '')[:6]}{target.suffix}")
         used[target] = str(src)
-        self._link(ctx, src, target, {"move": "symlink", "copy_picks": "copy"}.get(mode, mode))
+        link_mode = {"move": "symlink", "copy_picks": "copy"}.get(mode, mode)
+        if link_mode == "symlink":
+            self._link(ctx, src, target, link_mode)
+            return
+        key, sig = EDIT_KEY + str(target), file_sig(src)
+        placed = json.loads(ctx.state.get(key) or "{}")
+        if target.exists() and placed and not target.is_symlink() and not target.samefile(src):
+            if placed["src"] == sig:
+                return
+            if file_sig(target) != placed["dst"]:
+                raise FileExistsError(f"整理库里的成片被改过，不覆盖: {target}")
+            ctx.fs.replace(src, target)  # exported again: ours to update, and undo restores the old version
+        else:
+            self._link(ctx, src, target, link_mode)
+        if not ctx.dry_run:
+            entry = json.dumps({"file": rec.id, "src": sig, "dst": file_sig(target)})
+            if ctx.state.get(key) != entry:
+                ctx.state.set(key, entry)
 
     # ------------------------------------------------------------------ Immich
     @staticmethod
@@ -357,18 +401,24 @@ class Publish(Stage):
             month = (group.get("started_at") or "")[:7]
             album = f"{month} {name}".strip()
             sig = hashlib.sha1("\n".join(sorted(ids)).encode()).hexdigest()
-            if state.get(f"immich_album_sig:{album}") == sig:
+            album_key, sig_key = f"immich_album:{album}", f"immich_album_sig:{album}"
+            members = [f for f in group["members"] if f in assets]
+            if state.get(sig_key) == sig:
                 continue
             try:
-                album_id = state.get(f"immich_album:{album}")
+                album_id = state.get(album_key)
                 if album_id:
-                    ctx.undo.record("immich_add_assets", meta={"album_id": album_id, "asset_ids": ids})
+                    ctx.undo.record("immich_add_assets", meta={
+                        "album_id": album_id, "asset_ids": ids, "files": members, "keys": [sig_key],
+                    })
                     immich.add_to_album(album_id, ids)
                 else:
                     album_id = immich.create_album(album, ids)  # the id exists only after creation
-                    ctx.undo.record("immich_album", meta={"album_id": album_id, "name": album})
-                    state.set(f"immich_album:{album}", album_id)
-                state.set(f"immich_album_sig:{album}", sig)
+                    ctx.undo.record("immich_album", meta={
+                        "album_id": album_id, "name": album, "files": members, "keys": [album_key, sig_key],
+                    })
+                    state.set(album_key, album_id)
+                state.set(sig_key, sig)
             except Exception:
                 log.exception("Immich 相册同步失败: %s", album)
 
@@ -379,6 +429,7 @@ class Publish(Stage):
         immich, state = ctx.immich, ctx.state
         assert immich is not None
         tag_assets: dict[str, list[str]] = {}
+        file_of: dict[str, int] = {}
         for p in placements:
             asset_id = assets.get(p.rec.id)
             analysis = analyses.get(p.rec.id, {})
@@ -394,8 +445,12 @@ class Publish(Stage):
             try:
                 if caption or rating:
                     previous = ((cache.get(str(p.dst)) or {}).get("exifInfo") or {}).get("description")
-                    ctx.undo.record("immich_description", dst=p.dst, meta={"asset_id": asset_id, "previous": previous})
+                    ctx.undo.record("immich_description", dst=p.dst, meta={
+                        "asset_id": asset_id, "previous": previous, "files": [p.rec.id],
+                        "keys": [f"immich_sync:{p.rec.id}"],
+                    })
                     immich.update_asset(asset_id, description=caption or None, rating=rating or None)
+                file_of[asset_id] = p.rec.id
                 for tag in tags:
                     tag_assets.setdefault(tag, []).append(asset_id)
                 state.set(f"immich_sync:{p.rec.id}", sig)
@@ -404,7 +459,10 @@ class Publish(Stage):
         for tag, ids in sorted(tag_assets.items()):
             try:
                 tag_id = immich.upsert_tag(f"Afterglow/{tag}")
-                ctx.undo.record("immich_tag", meta={"tag_id": tag_id, "asset_ids": ids, "tag": tag})
+                ctx.undo.record("immich_tag", meta={
+                    "tag_id": tag_id, "asset_ids": ids, "tag": tag, "files": [file_of[i] for i in ids],
+                    "keys": [f"immich_sync:{file_of[i]}" for i in ids],
+                })
                 immich.tag_assets(tag_id, ids)
             except Exception:
                 log.exception("Immich 标签写入失败: %s", tag)

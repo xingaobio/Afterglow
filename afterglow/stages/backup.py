@@ -40,6 +40,16 @@ def _walk_files(root: Path) -> dict[str, int]:
     return found
 
 
+def _has_photos(root: Path, include_ext: tuple[str, ...]) -> bool:
+    allowed = {e.lower().lstrip(".") for e in include_ext}
+    return any(
+        Path(name).suffix.lower().lstrip(".") in allowed and not name.startswith(".")
+        for dirpath, dirnames, filenames in os.walk(root)
+        if not EXCLUDED_DIRS & set(Path(dirpath).relative_to(root).parts)
+        for name in filenames
+    )
+
+
 class Backup(Stage):
     name = "backup"
     requires = ()
@@ -58,6 +68,9 @@ class Backup(Stage):
         if ctx.dry_run:
             log.info("[dry-run] rsync %s/ -> %s/", source, dest)
             return []
+        if not _has_photos(source, cfg.paths.include_ext):
+            # An unplugged drive often leaves an empty mount directory behind: that is not a backup.
+            raise RuntimeError(f"源目录里没有任何照片，疑似移动硬盘未挂载: {source}（未备份）")
         dest.mkdir(parents=True, exist_ok=True)
         cmd = [
             cfg.backup.tool, "-a", "--info=progress2", "--exclude", "lost+found", f"{source}/", f"{dest}/",
@@ -69,11 +82,12 @@ class Backup(Stage):
             raise RuntimeError(f"备份工具不可用: {cfg.backup.tool}") from exc
         if proc.returncode not in (0, 24):  # 24 = some source files vanished while copying
             raise RuntimeError(f"rsync 失败 (返回码 {proc.returncode}): {(proc.stderr or '').strip()[:500]}")
-        problems = self._verify(ctx, source, dest)
+        problems, count = self._verify(ctx, source, dest)
         if problems:
             raise RuntimeError("备份校验失败: " + "; ".join(problems[:5]))
         ctx.state.set("last_backup_ok", datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
-        log.info("备份完成并通过校验 (%s)", cfg.backup.verify)
+        ctx.state.set("last_backup_files", str(count))
+        log.info("备份完成并通过校验 (%s)，%d 个文件", cfg.backup.verify, count)
         self._mark(ctx, "done")
         return []
 
@@ -83,7 +97,8 @@ class Backup(Stage):
         ctx.state.set_steps(outcomes, "backup")
 
     @staticmethod
-    def _verify(ctx: Context, source: Path, dest: Path) -> list[str]:
+    def _verify(ctx: Context, source: Path, dest: Path) -> tuple[list[str], int]:
+        """(problems, number of source files checked)."""
         src = _walk_files(source)
         dst = _walk_files(dest)
         problems: list[str] = []
@@ -99,7 +114,7 @@ class Backup(Stage):
             for rel in random.Random(0).sample(rels, count):
                 if sha256_file(source / rel) != sha256_file(dest / rel):
                     problems.append(f"sha256 不一致: {rel}")
-        return problems
+        return problems, len(src)
 
 
 STAGE = Backup

@@ -52,7 +52,7 @@ def test_validate_move_requires_backup(tmp_path: Path) -> None:
     problems = cfg.validate()
     assert any("backup" in p for p in problems)
     ok = config.from_dict(
-        {"paths": {"source": str(tmp_path), "backup": str(tmp_path)}, "organize": {"mode": "move"}}
+        {"paths": {"source": str(tmp_path), "backup": str(tmp_path.parent / "backup")}, "organize": {"mode": "move"}}
     )
     assert ok.validate() == []
 

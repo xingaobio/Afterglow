@@ -1,0 +1,70 @@
+# Afterglow 项目计划，显示在监控页（afterglow dashboard）的“项目计划”一栏。
+# status: doing | todo | blocked | done。同一状态内按本文件的顺序显示。
+# 可选：note、link（https）、proposed = true（尚未确认的建议，确认后删掉这一行）。
+
+[[item]]
+title = "修 PR 1 的附属文件判断"
+status = "done"
+note = "带 .acr、.psd、.wav 等文件的副本不再误标为多余。"
+link = "https://github.com/xingaobio/afterglow/pull/1"
+
+[[item]]
+title = "用 20 到 50 张 RAW 副本试查重报告"
+status = "blocked"
+note = "等一批测试照片。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+
+[[item]]
+title = "修原片安全和备份误报"
+status = "done"
+note = "输出目录不能再设在原片目录内；模拟运行不写文件；空目录备份会报错。"
+link = "https://github.com/xingaobio/afterglow/pull/3"
+
+[[item]]
+title = "修撤销"
+status = "done"
+note = "旧 XMP 会恢复；撤销后不会再被放回来，直到执行 afterglow redo。"
+link = "https://github.com/xingaobio/afterglow/pull/3"
+
+[[item]]
+title = "修重试和首次运行"
+status = "done"
+note = "失败的步骤下次运行自动重试；首次用 --only 就生效。"
+link = "https://github.com/xingaobio/afterglow/pull/3"
+
+[[item]]
+title = "修重新发布和损坏照片"
+status = "done"
+note = "换调色后可以重新发布；损坏的照片不进整理库。"
+link = "https://github.com/xingaobio/afterglow/pull/3"
+
+[[item]]
+title = "加流程互斥锁和 CI"
+status = "done"
+note = "同一时间只运行一个任务；每个 PR 自动跑测试。"
+link = "https://github.com/xingaobio/afterglow/pull/3"
+
+[[item]]
+title = "在 Ubuntu 主机上试跑几百张副本"
+status = "blocked"
+note = "复制几百张照片到单独的目录再跑。顺便用 afterglow bench 实测速度。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+
+[[item]]
+title = "修照片质量问题"
+status = "todo"
+proposed = true
+note = "连拍、焦点堆叠、HDR、时区、EXIF 和裁剪。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+
+[[item]]
+title = "接入小分类器、保护规则和操作标签"
+status = "todo"
+proposed = true
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
+
+[[item]]
+title = "分批处理完整照片库"
+status = "blocked"
+note = "等前面全部通过，并确认有独立备份。"
+link = "https://claude.ai/artifact/MARGFKfj56yueGeenAwT4F"
