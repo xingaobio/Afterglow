@@ -185,6 +185,17 @@ XMP 附属文件写在 `output/xmp/` 下，**不会**写到原图旁边。`organ
 - **SSD 空间提醒**：`copy_picks` 会把精选原图复制一份。如果精选占 1 TB 素材的三成，就是约 300 GB，再加上导出图、预览缓存和 Immich 缩略图，1 TB SSD 会比较紧。空间不够时改回 `symlink`。
 - **Immich 只在本机可见**：端口绑定 `127.0.0.1:2283`。想让家里其他设备访问，改 `deploy/immich/docker-compose.yml` 里标注 `AFTERGLOW [6]` 的那一行。
 
+## 监控页
+
+```bash
+afterglow dashboard            # 生成 reports/dashboard.html
+afterglow dashboard --serve    # 打开 http://127.0.0.1:8321/，每 10 秒自动刷新
+```
+
+一页看三件事：**流程状态**（正在跑哪个阶段、各阶段进度、最近的运行、失败原因和重试命令）、**分析记录**（精选与淘汰、RAW 查重报告、磁盘占用）、**项目计划**（来自仓库根目录的 `plan.toml`，直接编辑即可）。
+
+页面只显示、不操作，也只在本机可见。静态文件在每次运行结束后自动更新。想让查重报告出现在页面上，把它写到报告目录：`afterglow dedup 目录 --output /data/afterglow/reports/dedup`（`paths.work` 改过的话相应调整）。
+
 ## 尚未在真机验证的内容（首次部署请留意）
 
 本仓库的代码在沙箱里只能对着假的 LUMEN / LLM / Immich 测试（186 个单元测试通过，合成照片的端到端冒烟测试通过，`undo` 验证过原图字节不变）。以下内容**没有**在真实机器上跑过，第一次部署时请对照检查：

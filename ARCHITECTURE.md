@@ -37,6 +37,7 @@ Afterglow/
 │   ├── undo.py                  # UndoLog：记录与回放
 │   ├── gpu_lock.py              # 进程间 GPU 互斥锁 + 暂停/恢复 Immich ML 任务
 │   ├── pipeline.py              # 阶段注册表、依赖解析、按批调度、runs 记录
+│   ├── dashboard.py             # 本机监控页（见 §13）
 │   ├── watch.py                 # 监听挂载/定时触发增量运行
 │   ├── util/
 │   │   ├── hashing.py           # sha256（分块）、dHash/pHash（感知哈希）
@@ -366,6 +367,7 @@ afterglow status                  # 各阶段 pending/done/failed 计数、最�
 afterglow undo    [--run ID | --last | --all] [--dry-run]
 afterglow retry   --stage NAME    # reset_stage(failed) 后 run 该阶段
 afterglow bench   --sample N      # 调 scripts/bench_models.py
+afterglow dashboard [--serve] [--port N]  # 监控页（见 §13）
 afterglow doctor                  # 依赖、GPU、模型、服务健康检查，输出表格
 ```
 退出码：0 成功，1 配置/参数错误，2 运行中有 failed，3 外部依赖不可用。
@@ -581,3 +583,13 @@ class ImmichClient:                       # httpx，header x-api-key；所有方
 - **源盘未挂载保护**：`index` 扫描到 0 个文件而目录库里有文件时直接报错，不标记缺失；阶段中止时 `afterglow run` 退出码为 2。
 - **路径反查**：`publish` 把 `organized 路径 → file id` 记入 `kv["organized:<path>"]`，供 `people` 从 Immich 资产路径找回文件（`copy_picks` 模式下精选是实体副本，无法靠解析符号链接）。
 - **Immich 挂载**：compose 把 source、organized、output 都按宿主机相同路径只读挂入容器，Afterglow 记录的路径在容器内同样有效；端口只绑定 127.0.0.1。
+
+## 13. 监控页（`afterglow/dashboard.py`、`plan.toml`）
+
+`afterglow dashboard` 写 `paths.reports/dashboard.html`（自包含，中文）；每次 `run` / `retry` / `watch` 生成运行报告后自动更新（受 `report.enabled` 控制）。`--serve` 在 `127.0.0.1` 提供同一页面，每 10 秒重新读取数据，并只提供 `paths.reports` 下的 `.html`；拒绝 `Host` 不是本机名的请求。监控页不提供任何操作按钮，数据库不存在时不创建。
+
+- **流程状态**：各阶段 `steps` 计数、最近 20 次运行、当前仍为 `failed` 的步骤（按阶段和错误信息合并）。
+- **运行中与异常退出**：`pipeline` 进入每个阶段时写 `kv["run_progress:<run_id>"] = {pid, stage, since}`，`finish_run` 时删除。未结束的运行若 pid 仍是 Afterglow 进程则为“运行中”，否则为“异常退出”。
+- **分析记录**：精选、淘汰原因、分组计数；`paths.reports` 下所有 `dedup-*.json`（§12 的查重报告）。
+- **项目计划**：仓库根目录的 `plan.toml`，每项为 `title`、`status`（`doing | blocked | todo | done`）、可选 `note` 和 `link`（仅 https）。格式错误时页面提示，不影响其他部分。
+- 页面时间为本机时区；数据库仍为 UTC。

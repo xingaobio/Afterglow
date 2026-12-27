@@ -72,6 +72,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run", type=int, dest="run_id", help="run ID")
     p.add_argument("--notify", action="store_true", help="同时发送通知")
 
+    p = sub.add_parser("dashboard", parents=[common], help="监控页：流程状态、分析记录、项目计划")
+    p.add_argument("--serve", action="store_true", help="在本机开一个自动刷新的网页（只监听 127.0.0.1）")
+    p.add_argument("--port", type=int, default=8321, help="--serve 的端口（默认 8321）")
+
     sub.add_parser("bench", parents=[common], help="模型基准测试（参数透传 scripts/bench_models.py）")
     sub.add_parser("doctor", parents=[common], help="依赖与服务健康检查")
     return parser
@@ -293,6 +297,23 @@ def cmd_status(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_dashboard(cfg: Config, args: argparse.Namespace) -> int:
+    from afterglow import dashboard
+
+    if not args.serve:
+        _console().print(f"监控页: {dashboard.write(cfg)}", soft_wrap=True, markup=False)
+        return EXIT_OK
+    try:
+        server = dashboard.make_server(cfg, args.port)
+    except OSError as exc:
+        print(f"无法监听端口 {args.port}: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+    _console().print(f"监控页: http://127.0.0.1:{server.server_port}/（Ctrl+C 退出）", soft_wrap=True)
+    with server:
+        server.serve_forever()
+    return EXIT_OK
+
+
 def cmd_undo(cfg: Config, args: argparse.Namespace) -> int:
     ctx = _make_context(cfg, args, dry_run=args.dry_run)
     console = _console()
@@ -343,9 +364,10 @@ def cmd_bench(rest: list[str]) -> int:
 _HANDLERS = {
     "setup": cmd_setup, "run": cmd_run, "watch": cmd_watch, "status": cmd_status,
     "undo": cmd_undo, "retry": cmd_retry, "doctor": cmd_doctor, "report": cmd_report,
+    "dashboard": cmd_dashboard,
 }
 # commands that work without the source directory being present
-_NO_SOURCE = {"setup", "status", "undo", "doctor", "retry", "report"}
+_NO_SOURCE = {"setup", "status", "undo", "doctor", "retry", "report", "dashboard"}
 
 
 def _run_exit(report: Any) -> int:

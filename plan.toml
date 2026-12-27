@@ -1,0 +1,19 @@
+# Afterglow 项目计划，显示在监控页（afterglow dashboard）的“项目计划”一栏。
+# status: doing | blocked | todo | done。同一状态内按本文件的顺序显示。
+# note、link 可省略。
+
+[[item]]
+title = "RAW 查重报告第一版"
+status = "blocked"
+note = "代码在 PR 1。还没有用真实 RAW 和 darktable 附属文件验证，需要一小批测试照片。"
+link = "https://github.com/xingaobio/afterglow/pull/1"
+
+[[item]]
+title = "在 Ubuntu 主机上首次安装并试跑"
+status = "todo"
+note = "先 afterglow doctor，再用 afterglow run --dry-run 和 --only 跑少量照片。LUMEN RAW、Immich、systemd 都还没有在真机上执行过。"
+
+[[item]]
+title = "实测处理速度"
+status = "todo"
+note = "用 afterglow bench 测 RTX 2000 的速度；README 里 1 TB 需要 3–5 天只是估算。"

@@ -168,7 +168,7 @@ def run(
     size = batch_size or ctx.config.run.batch_size
     run_id = ctx.state.start_run(available)
     ctx.run_id = run_id
-    report = RunReport(run_id=run_id)
+    report = RunReport(run_id=run_id, note="dry-run" if ctx.dry_run else "")
     ctx.state.set_requires_map({n: tuple(REGISTRY[n].requires) for n in REGISTRY})
     ctx.state.set_scope(_scope_ids(ctx, only_paths))
     try:
@@ -177,6 +177,7 @@ def run(
             stage = cls()
             rep = report.stages[name] = StageReport(name)
             log.info("开始阶段: %s", name)
+            ctx.state.set_run_progress(run_id, name)
             guard = GpuLock(ctx) if cls.uses_gpu else contextlib.nullcontext()
             try:
                 with guard:
@@ -190,7 +191,7 @@ def run(
                 rep.error = f"{type(exc).__name__}: {exc}"
             log.info("阶段 %s 完成: 成功 %d，失败 %d，跳过 %d", name, rep.ok, rep.failed, rep.skipped)
     except BaseException:
-        report.note = "interrupted"
+        report.note = (report.note + " interrupted").strip()
         raise
     finally:
         aborted = [n for n, r in report.stages.items() if r.aborted]

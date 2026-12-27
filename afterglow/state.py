@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 from collections.abc import Iterable, Sequence
@@ -623,6 +624,21 @@ class State:
             "UPDATE runs SET finished_at=?, ok=?, failed=?, skipped=?, note=? WHERE id=?",
             (now_iso(), ok, failed, skipped, note, run_id),
         )
+        self._execute("DELETE FROM kv WHERE key=?", (f"run_progress:{run_id}",))
+
+    def set_run_progress(self, run_id: int, stage: str) -> None:
+        """Record which stage an unfinished run is in, and its process, so a crash can be told from a live run."""
+        value = {"pid": os.getpid(), "stage": stage, "since": now_iso()}
+        self.set(f"run_progress:{run_id}", json.dumps(value))
+
+    def recent_runs(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Newest runs first; `progress` is {pid, stage, since} for a run that never reached `finish_run`."""
+        rows = self._query(
+            "SELECT r.*, k.value AS progress FROM runs r LEFT JOIN kv k ON k.key='run_progress:' || r.id "
+            "ORDER BY r.id DESC LIMIT ?",
+            (limit,),
+        )
+        return [{**dict(r), "progress": _loads(r["progress"])} for r in rows]
 
     def get(self, key: str, default: str | None = None) -> str | None:
         rows = self._query("SELECT value FROM kv WHERE key=?", (key,))
@@ -692,16 +708,9 @@ class State:
                 (start, end),
             )
         ]
-        rejects = {
-            r["reject_reason"]: r["n"]
-            for r in self._query(
-                "SELECT reject_reason, COUNT(*) AS n FROM analysis WHERE reject_reason IS NOT NULL "
-                "GROUP BY reject_reason"
-            )
-        }
         return {
             "run": run,
-            "rejects": rejects,
+            "rejects": self.reject_counts(),
             "stages": stages,
             "failures": failures,
             "outputs": outputs,
@@ -710,6 +719,27 @@ class State:
         }
 
     # ------------------------------------------------------------------ stats
+    def reject_counts(self) -> dict[str, int]:
+        return {
+            r["reject_reason"]: r["n"]
+            for r in self._query(
+                "SELECT reject_reason, COUNT(*) AS n FROM analysis WHERE reject_reason IS NOT NULL "
+                "GROUP BY reject_reason"
+            )
+        }
+
+    def failure_groups(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Steps that are failed right now, grouped by stage and error message, most frequent first."""
+        return [
+            dict(r)
+            for r in self._query(
+                "SELECT s.stage AS stage, COALESCE(s.error, '') AS error, COUNT(*) AS count, MIN(f.path) AS example "
+                "FROM steps s JOIN files f ON f.id=s.file_id WHERE s.status='failed' "
+                "GROUP BY s.stage, COALESCE(s.error, '') ORDER BY count DESC, s.stage LIMIT ?",
+                (limit,),
+            )
+        ]
+
     def newest_file_mtime(self) -> float | None:
         rows = self._query("SELECT MAX(mtime) AS m FROM files")
         return rows[0]["m"] if rows else None
